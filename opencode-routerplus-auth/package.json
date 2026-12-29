@@ -1,0 +1,37 @@
+{
+  "name": "opencode-routerplus-auth",
+  "version": "0.1.0",
+  "description": "OpenCode / Magpie provider plugin for RouterPlus with DeepSeek Pass support",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "lib.mjs",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "routerplus",
+    "deepseek",
+    "deepseek-pass"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bluenight91/magpie-plugins.git",
+    "directory": "opencode-routerplus-auth"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "https://app.routerplus.com/favicon.svg",
+    "maxConcurrency": 5
+  }
+}

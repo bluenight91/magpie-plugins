@@ -119,6 +119,7 @@ export const FireworksNexusPlugin = async () => ({
 
   auth: {
     provider: PROVIDER,
+    icon: "https://nexus.fireworks.ai/images/fireworks-logos/icon.svg",
     methods: [{ type: "api", label: "Fireworks API key", placeholder: "fw_…" }],
     async loader(getAuth) {
       const auth = await getAuth()
