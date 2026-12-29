@@ -1364,7 +1364,7 @@ export function createRouterPlusFetch({
         surface,
         403,
         "guardrail_blocked",
-        `Model "${sanitized.model}" is blocked because "DeepSeek Pass only" is enabled. Switch to "${PASS_MODEL_ID}" or disable the option in RouterPlus provider settings.`,
+        `Model "${sanitized.model}" is blocked because "RouterPlus Pass only" is enabled. Switch to "${PASS_MODEL_ID}" or disable the option in RouterPlus provider settings.`,
         { "X-Magpie-Sign-In": "kept" },
       )
     }
@@ -1898,7 +1898,7 @@ export async function readRouterPlusUsage({
 
   const hasPassSignal = passOnly || passAttempts.length > 0
   const plan = hasPassSignal
-    ? `${PROVIDER_NAME} · DeepSeek Pass`
+    ? `${PROVIDER_NAME} Pass`
     : keyData?.is_free_tier === true
       ? `${PROVIDER_NAME} (Trial)`
       : PROVIDER_NAME
@@ -1920,7 +1920,7 @@ export async function readRouterPlusUsage({
     })
   }
 
-  // 2. Prepaid credit balance — MUST stay aside: true so $0 credit never disables a DeepSeek Pass account!
+  // 2. Prepaid credit balance — MUST stay aside: true so $0 credit never disables a RouterPlus Pass account!
   const balanceUsd = asNumber(usageData?.balance_usd, null)
   if (balanceUsd !== null) {
     const spentUsd = asNumber(usageData?.spent_usd, null)
@@ -1932,7 +1932,7 @@ export async function readRouterPlusUsage({
     })
   }
 
-  // 3. Recent DeepSeek Pass activity (aside: informational only)
+  // 3. Recent RouterPlus Pass activity (aside: informational only)
   if (passAttempts.length > 0) {
     let inTok = 0
     let outTok = 0
@@ -1945,7 +1945,7 @@ export async function readRouterPlusUsage({
     const totalTok = inTok + outTok
     const listNote = listUsd > 0 ? ` · ~${formatUsd(listUsd)} list value` : ""
     windows.push({
-      name: "DeepSeek Pass (recent)",
+      name: "RouterPlus Pass (recent)",
       aside: true,
       amount: totalTok,
       unit: "tokens",

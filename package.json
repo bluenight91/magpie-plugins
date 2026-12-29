@@ -1,7 +1,7 @@
 {
   "name": "magpie-plugins",
-  "version": "0.3.0",
-  "description": "Magpie / OpenCode provider plugin for RouterPlus (with DeepSeek Pass)",
+  "version": "0.3.1",
+  "description": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass)",
   "type": "module",
   "main": "./index.mjs",
   "files": [
@@ -15,7 +15,7 @@
     "opencode-plugin",
     "routerplus",
     "deepseek",
-    "deepseek-pass"
+    "routerplus-pass"
   ],
   "license": "MIT",
   "repository": {
@@ -29,8 +29,8 @@
     "name": "magpie-plugins",
     "icon": "https://app.routerplus.com/favicon.svg",
     "summary": {
-      "en": "Magpie / OpenCode provider plugin for RouterPlus (with DeepSeek Pass).",
-      "zh": "RouterPlus（支持 DeepSeek Pass）的 Magpie / OpenCode 供应商插件。"
+      "en": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass).",
+      "zh": "RouterPlus（支持 RouterPlus Pass）的 Magpie / OpenCode 供应商插件。"
     }
   }
 }

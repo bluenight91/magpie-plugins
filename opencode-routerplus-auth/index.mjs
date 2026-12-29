@@ -53,11 +53,11 @@ export const RouterPlusPlugin = async (input = {}, options) => {
       options: [
         {
           key: "pass_only",
-          label: "DeepSeek Pass only",
+          label: "RouterPlus Pass only",
           description: `Expose only ${PASS_MODEL_ID} and block requests to other models locally so prepaid credit is not spent on them.`,
           labels: {
-            zh: "仅 DeepSeek Pass 模型",
-            "zh-TW": "僅 DeepSeek Pass 模型",
+            zh: "仅 RouterPlus Pass 模型",
+            "zh-TW": "僅 RouterPlus Pass 模型",
           },
           descriptions: {
             zh: `仅列出 ${PASS_MODEL_ID}，并在本地拦截发往其他模型的请求，避免误扣预付余额。`,

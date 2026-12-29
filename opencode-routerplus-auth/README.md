@@ -1,6 +1,6 @@
-# RouterPlus（支持 DeepSeek Pass）
+# RouterPlus（支持 RouterPlus Pass）
 
-把 RouterPlus 网关接入 Magpie 作为模型供应商，优先支持 **DeepSeek Pass**（`deepseek/deepseek-v4.1-flash-1214`），同时支持通过同一密钥调用 RouterPlus 目录中的其他对话模型（Anthropic `/v1/messages`、OpenAI Responses `/v1/responses`、Chat Completions `/v1/chat/completions`）。
+把 RouterPlus 网关接入 Magpie 作为模型供应商，优先支持 **[RouterPlus Pass](https://app.routerplus.com/pass)**（`deepseek/deepseek-v4.1-flash-1214`），同时支持通过同一密钥调用 RouterPlus 目录中的其他对话模型（Anthropic `/v1/messages`、OpenAI Responses `/v1/responses`、Chat Completions `/v1/chat/completions`）。
 
 **[English → README.en.md](README.en.md)** ｜ 来源与合规说明见 [NOTICE.md](NOTICE.md)
 
@@ -10,10 +10,10 @@
 - 首选模型：`routerplus/deepseek/deepseek-v4.1-flash-1214`（始终排在第一位，避免被 Magpie 默认前 24 个模型截断）
 - 默认网关：`https://api.routerplus.com/v1`
 - 控制台：`https://app.routerplus.com`
-- 默认并发上限：`5`（对应基础版 RouterPlus Pass；Plus 为 10，Max 为 20，可在 Magpie 供应商设置或插件选项中调整）
+- 默认并发上限：`5`（对应基础版 RouterPlus Pass；RouterPlus Pass Plus 为 10，RouterPlus Pass Max 为 20，可在 Magpie 供应商设置或插件选项中调整）
 - 无 npm 运行时依赖，仅使用 Bun / Node / Web 标准 API
 
-## DeepSeek Pass 特性与注意事项
+## RouterPlus Pass 特性与注意事项
 
 RouterPlus Pass 是针对 `deepseek/deepseek-v4.1-flash-1214` 的月度用量包：
 
@@ -34,7 +34,7 @@ RouterPlus Pass 是针对 `deepseek/deepseek-v4.1-flash-1214` 的月度用量包
 - **三层超时与取消透传**：
   - 首包响应头超时：`60s`（覆盖 RouterPlus 单上游 20s TTFB + 自动故障切换）
   - 流式空闲超时：`90s`（RouterPlus 每 15s 发送 `: processing` 或 `event: ping` 保活帧，每个分片都会重置计时）
-  - 总请求超时：普通请求 `630s`，DeepSeek Pass 流式请求 `1,830s`
+  - 总请求超时：普通请求 `630s`，RouterPlus Pass 流式请求 `1,830s`
   - 客户端 `AbortSignal` 立即透传至上游以停止生成与计费。
 - **错误规范化与安全重试**：
   - 仅在未提交输出的瞬时故障（网络抖动、503 `health`/`guardrails_unavailable`/`gateway_error`、502 `model_unavailable` 或 Cloudflare 非 JSON 502）下安全重试 1 次。
@@ -43,7 +43,7 @@ RouterPlus Pass 是针对 `deepseek/deepseek-v4.1-flash-1214` 的月度用量包
   - 将 Cloudflare 返回的 HTML/纯文本 `502`/`504` 页面规范化为对应接口原生 JSON 错误。
 - **零缓冲 SSE 流式保护**：透传分片不缓冲，实时跟踪终止事件（`[DONE]`、`finish_reason: "error"`、`message_stop`、`error`、`response.completed`/`incomplete`/`failed`）；若发生空闲超时、总超时或未正常终止的断流，会发送一条原生终止错误帧（绝不在错误后追加 `[DONE]`）。
 - **声明式选项与卡片操作**：
-  - `pass_only`（**仅 DeepSeek Pass 模型**）：仅暴露 `deepseek/deepseek-v4.1-flash-1214`，并在本地以 `403` 拦截其他模型请求，防止误扣预付余额。
+  - `pass_only`（**仅 RouterPlus Pass 模型**）：仅暴露 `deepseek/deepseek-v4.1-flash-1214`，并在本地以 `403` 拦截其他模型请求，防止误扣预付余额。
   - `disable_auto_cache`（**禁用 Claude 自动缓存**）：发送 `x-tm-auto-cache: off`。
   - 卡片快捷按钮：账单与 Pass、用量与日志、API 密钥。
 
@@ -67,18 +67,18 @@ magpie plugin add ./opencode-routerplus-auth
 # 登录（选择 API key、浏览器 OAuth 或自定义区域网关）
 magpie plugin login routerplus
 
-# 可选：仅启用 DeepSeek Pass 模型，防止误扣预付余额
+# 可选：仅启用 RouterPlus Pass 模型，防止误扣预付余额
 # 从 GitHub 仓库安装时使用 magpie-plugins；本地独立目录安装时使用 opencode-routerplus-auth
 magpie plugin options magpie-plugins '{"pass_only": true}'
 
-# 测试 DeepSeek Pass 模型
+# 测试 RouterPlus Pass 模型
 magpie provider test routerplus deepseek/deepseek-v4.1-flash-1214
 
 # 查看用量与限额
 magpie quota
 ```
 
-若使用 Pass Plus（10 并发）或 Pass Max（20 并发），可在 Magpie 供应商编辑页将并发上限调高，或通过插件高级选项设置 `maxConcurrency`。
+若使用 RouterPlus Pass Plus（10 并发）或 RouterPlus Pass Max（20 并发），可在 Magpie 供应商编辑页将并发上限调高，或通过插件高级选项设置 `maxConcurrency`。
 
 ### 可选高级插件选项（`plugins.json`）
 
@@ -92,7 +92,7 @@ magpie quota
 | `firstByteTimeoutMs` | `60000` | 首包响应头超时（毫秒） |
 | `streamIdleTimeoutMs` | `90000` | 流式空闲超时（毫秒） |
 | `requestTimeoutMs` | `630000` | 普通请求总超时（毫秒） |
-| `passStreamTimeoutMs` | `1830000` | DeepSeek Pass 流式总超时（毫秒） |
+| `passStreamTimeoutMs` | `1830000` | RouterPlus Pass 流式总超时（毫秒） |
 | `maxRetries` | `1` | 瞬时故障安全重试次数（0–3） |
 | `serverTools` | `""` | 仅在非 `pass_only` 模式下附加的 `x-tm-tools`（默认留空以免绕过 Pass） |
 

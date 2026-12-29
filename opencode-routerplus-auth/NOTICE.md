@@ -30,9 +30,10 @@
 - RouterPlus Usage & Generation：<https://app.routerplus.com/docs/api-usage>
 - RouterPlus Management API（`GET /v1/key`）：<https://app.routerplus.com/docs/api-management>
 - RouterPlus Pricing & Pass：<https://app.routerplus.com/docs/pricing>
+- RouterPlus Pass：<https://app.routerplus.com/pass>
 - Magpie 插件文档：<https://usemagpie.ai/docs/zh/plugins>
 
-DeepSeek Pass 说明：
+RouterPlus Pass 说明：
 
 - RouterPlus Pass 覆盖模型为 `deepseek/deepseek-v4.1-flash-1214`（1,040,000 上下文；默认输出上限 163,840；流式总超时 1,800 秒）。
 - Pass 额度以 RouterPlus 控制台账单页为准，公开网关 API 当前不返回 Pass 剩余金额；插件通过 `recent_attempts` 中 `cost_usd === 0` 的请求识别并展示近期 Pass 活动。

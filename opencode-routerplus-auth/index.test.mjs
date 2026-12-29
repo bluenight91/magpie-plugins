@@ -58,6 +58,7 @@ describe("module exports", () => {
     expect(rp.auth.provider).toBe(PROVIDER)
     expect(rp.auth.methods.length).toBe(3)
     expect(rp.auth.options.map((o) => o.key)).toEqual(["pass_only", "disable_auto_cache"])
+    expect(rp.auth.options[0].label).toBe("RouterPlus Pass only")
 
     const rpRoot = await rootMod.RouterPlusPlugin({})
     expect(rpRoot.auth.provider).toBe(PROVIDER)
@@ -77,7 +78,7 @@ describe("URL & config helpers", () => {
     expect(sanitizeSessionId("x".repeat(300)).length).toBe(256)
   })
 
-  test("config hook declares routerplus with DeepSeek Pass #1 and respects ??=", async () => {
+  test("config hook declares routerplus with RouterPlus Pass #1 and respects ??=", async () => {
     const plugin = await routerPlusMod.RouterPlusPlugin({})
     const cfg = {}
     await plugin.config(cfg)
@@ -291,6 +292,7 @@ describe("loader fetch: headers, guardrails, errors, retries, SSE", () => {
       })
       expect(blockedOai.status).toBe(403)
       expect(blockedOai.headers.get("X-Magpie-Sign-In")).toBe("kept")
+      expect((await blockedOai.json()).error.message).toContain("RouterPlus Pass only")
       expect(seen.length).toBe(0)
 
       const blockedAnth = await rpFetch(`${srv.url}/v1/messages`, {
@@ -625,7 +627,7 @@ describe("usage & card actions", () => {
       fetchImpl: mockFetch,
     })
 
-    expect(usage.plan).toBe("RouterPlus · DeepSeek Pass")
+    expect(usage.plan).toBe("RouterPlus Pass")
     expect(usage.user).toBe("magpie-key")
     expect(usage.balance).toBe("$0.00")
 
@@ -633,7 +635,7 @@ describe("usage & card actions", () => {
     expect(creditWin.aside).toBe(true)
     expect(creditWin.balance).toBeUndefined()
 
-    const passWin = usage.windows.find((w) => w.name === "DeepSeek Pass (recent)")
+    const passWin = usage.windows.find((w) => w.name === "RouterPlus Pass (recent)")
     expect(passWin.aside).toBe(true)
     expect(passWin.display).toContain("1 reqs")
     expect(passWin.display).toContain("$0.42")

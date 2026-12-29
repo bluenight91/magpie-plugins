@@ -1,6 +1,6 @@
-# RouterPlus (with DeepSeek Pass support)
+# RouterPlus (with RouterPlus Pass support)
 
-Connect the RouterPlus gateway to Magpie as a model provider with first-class **DeepSeek Pass** (`deepseek/deepseek-v4.1-flash-1214`) support, while also supporting other chat models in the RouterPlus catalog over `/v1/messages`, `/v1/responses`, and `/v1/chat/completions`.
+Connect the RouterPlus gateway to Magpie as a model provider with first-class **[RouterPlus Pass](https://app.routerplus.com/pass)** (`deepseek/deepseek-v4.1-flash-1214`) support, while also supporting other chat models in the RouterPlus catalog over `/v1/messages`, `/v1/responses`, and `/v1/chat/completions`.
 
 **[中文 → README.md](README.md)** | Sources & compliance: [NOTICE.md](NOTICE.md)
 
@@ -10,10 +10,10 @@ Connect the RouterPlus gateway to Magpie as a model provider with first-class **
 - Default primary model: `routerplus/deepseek/deepseek-v4.1-flash-1214` (always sorted first so it stays inside Magpie's default top-24 list)
 - Default gateway: `https://api.routerplus.com/v1`
 - Console: `https://app.routerplus.com`
-- Default concurrency limit: `5` (matches base RouterPlus Pass; Plus allows 10, Max allows 20)
+- Default concurrency limit: `5` (matches base RouterPlus Pass; RouterPlus Pass Plus allows 10, RouterPlus Pass Max allows 20)
 - Zero npm runtime dependencies (built-in Bun / Node / Web APIs only)
 
-## DeepSeek Pass notes
+## RouterPlus Pass notes
 
 - `deepseek/deepseek-v4.1-flash-1214` is pinned first with tag `Pass`, `1,040,000` context window, and `163,840` declared output limit (catalog max is `943,718`).
 - Streaming requests to the Pass model receive an `1,830s` total deadline (matching RouterPlus's documented 1,800s stream limit plus 30s grace).
@@ -46,7 +46,7 @@ magpie plugin add ./opencode-routerplus-auth
 # Sign in
 magpie plugin login routerplus
 
-# Optional: restrict to DeepSeek Pass model only
+# Optional: restrict to RouterPlus Pass model only
 # Use magpie-plugins when installed from GitHub, or opencode-routerplus-auth for standalone local install
 magpie plugin options magpie-plugins '{"pass_only": true}'
 

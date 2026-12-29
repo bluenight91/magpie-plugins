@@ -1,7 +1,7 @@
 {
   "name": "opencode-routerplus-auth",
-  "version": "0.1.0",
-  "description": "OpenCode / Magpie provider plugin for RouterPlus with DeepSeek Pass support",
+  "version": "0.1.1",
+  "description": "OpenCode / Magpie provider plugin for RouterPlus with RouterPlus Pass support",
   "type": "module",
   "main": "./index.mjs",
   "files": [
@@ -19,7 +19,7 @@
     "opencode-plugin",
     "routerplus",
     "deepseek",
-    "deepseek-pass"
+    "routerplus-pass"
   ],
   "license": "MIT",
   "repository": {
