@@ -1,12 +1,11 @@
 {
   "name": "magpie-plugins",
-  "version": "0.2.0",
-  "description": "Magpie / OpenCode provider plugins (Fireworks Nexus Auto, RouterPlus)",
+  "version": "0.3.0",
+  "description": "Magpie / OpenCode provider plugin for RouterPlus (with DeepSeek Pass)",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
-    "opencode-fireworks-nexus-auth",
     "opencode-routerplus-auth"
   ],
   "keywords": [
@@ -14,10 +13,9 @@
     "magpie-plugin",
     "opencode",
     "opencode-plugin",
-    "fireworks",
-    "nexus",
     "routerplus",
-    "deepseek"
+    "deepseek",
+    "deepseek-pass"
   ],
   "license": "MIT",
   "repository": {
@@ -29,9 +27,10 @@
   },
   "magpie": {
     "name": "magpie-plugins",
+    "icon": "https://app.routerplus.com/favicon.svg",
     "summary": {
-      "en": "Magpie / OpenCode provider plugins for Fireworks Nexus Auto and RouterPlus (with DeepSeek Pass).",
-      "zh": "Fireworks Nexus Auto 与 RouterPlus（支持 DeepSeek Pass）的 Magpie / OpenCode 供应商插件集合。"
+      "en": "Magpie / OpenCode provider plugin for RouterPlus (with DeepSeek Pass).",
+      "zh": "RouterPlus（支持 DeepSeek Pass）的 Magpie / OpenCode 供应商插件。"
     }
   }
 }

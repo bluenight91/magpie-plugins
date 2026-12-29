@@ -48,21 +48,19 @@ describe("module exports", () => {
     expect(typeof routerPlusMod.RouterPlusPlugin).toBe("function")
   })
 
-  test("root index.mjs exports ONLY FireworksNexusPlugin and RouterPlusPlugin", () => {
-    expect(Object.keys(rootMod).sort()).toEqual(["FireworksNexusPlugin", "RouterPlusPlugin"])
-    expect(typeof rootMod.FireworksNexusPlugin).toBe("function")
+  test("root index.mjs exports ONLY RouterPlusPlugin", () => {
+    expect(Object.keys(rootMod)).toEqual(["RouterPlusPlugin"])
     expect(typeof rootMod.RouterPlusPlugin).toBe("function")
   })
 
-  test("both plugins instantiate cleanly", async () => {
+  test("plugin instantiates cleanly from both entries", async () => {
     const rp = await routerPlusMod.RouterPlusPlugin({})
     expect(rp.auth.provider).toBe(PROVIDER)
     expect(rp.auth.methods.length).toBe(3)
     expect(rp.auth.options.map((o) => o.key)).toEqual(["pass_only", "disable_auto_cache"])
 
-    const fw = await rootMod.FireworksNexusPlugin({})
-    expect(fw.auth.provider).toBe("fireworks-nexus")
-    expect(fw.auth.icon).toBe("https://nexus.fireworks.ai/images/fireworks-logos/icon.svg")
+    const rpRoot = await rootMod.RouterPlusPlugin({})
+    expect(rpRoot.auth.provider).toBe(PROVIDER)
   })
 })
 
