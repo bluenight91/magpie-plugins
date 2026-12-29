@@ -1,11 +1,12 @@
 {
   "name": "magpie-plugins",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass)",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "LICENSE",
     "opencode-routerplus-auth"
   ],
   "keywords": [
@@ -26,7 +27,7 @@
     "test": "bun test opencode-routerplus-auth/index.test.mjs"
   },
   "magpie": {
-    "name": "magpie-plugins",
+    "name": "RouterPlus",
     "icon": "https://app.routerplus.com/favicon.svg",
     "summary": {
       "en": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass).",
