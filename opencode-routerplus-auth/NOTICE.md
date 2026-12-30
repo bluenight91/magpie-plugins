@@ -36,7 +36,8 @@
 RouterPlus Pass 说明：
 
 - RouterPlus Pass 覆盖模型为 `deepseek/deepseek-v4.1-flash-1214`（1,040,000 上下文；默认输出上限 163,840；流式总超时 1,800 秒）。
-- Pass 额度以 RouterPlus 控制台账单页为准，公开网关 API 当前不返回 Pass 剩余金额；插件通过 `recent_attempts` 中 `cost_usd === 0` 的请求识别并展示近期 Pass 活动。
+- 公开网关 `GET /v1/usage` 仅返回预付余额与最近 20 条请求，不包含 Pass 累计已用金额与套餐上限；插件在绑定控制台 Web 会话（`tm_s` Cookie）时直接读取 `/api/me` 与 `/console/pass` 获取精确 Pass 用量。未绑定会话的纯 API key 模式仅以纯文本展示近期 Pass 活动，不渲染进度百分比。
+- `pass_only: true` 时，`deepseek/deepseek-v4.1-flash-1214` 使用 RouterPlus Pass 峰值牌价（`$0.30 / $0.006 / $1.20` per 1M tokens），与 `/pass` FAQ 口径一致。
 - 预付余额窗口标记为 `aside: true`，确保余额为 `$0` 时不会影响 Pass 账号路由。
 
 ## 3. 图标与商标
@@ -50,9 +51,10 @@ RouterPlus Pass 说明：
 ## 4. 密钥与隐私边界
 
 - 插件不内置任何 API key 或 OAuth 凭据。
-- 用户通过 `magpie plugin login routerplus` 输入或通过浏览器 OAuth PKCE 获取的 `tm_vk_…` 密钥交由 Magpie 的 `plugin-auth.json` 管理。
+- API key（`tm_vk_…`）及可选的控制台会话 Cookie（`tm_s`、`__Host-rp_clerk_client`）交由 Magpie 的 `plugin-auth.json` 管理，插件不额外落盘。
+- 控制台 Cookie 权限高于纯推理 API key；不愿托管控制台会话时可继续使用纯 API key 登录方式。
 - 插件不添加自定义遥测或请求内容日志；内部 `x-magpie-*` 头会在发出请求前剥离。
-- 对话及工具内容经由 Magpie 发往 RouterPlus，受 Magpie 与 RouterPlus 的隐私政策约束。
+- 对话及工具内容经由 Magpie 发往 RouterPlus，受 Magpie 与 RouterPlus 隐私政策约束。
 
 ## 5. 许可证适用范围
 

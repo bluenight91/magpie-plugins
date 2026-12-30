@@ -4,12 +4,37 @@ import { createServer } from "node:http"
 import * as rootMod from "../index.mjs"
 import * as routerPlusMod from "./index.mjs"
 import {
+  exchangeClerkSession,
+  refreshConsoleSession,
+  startConsoleSignIn,
+  submitVerificationCode,
+} from "./clerk.mjs"
+import {
+  buildConsoleMagpieUsage,
+  ensurePassKey,
+  parseKeysHtml,
+  parsePassHtml,
+  parsePassPayersHtml,
+  parseRenewalDate,
+} from "./console.mjs"
+import {
+  applyResponseCookies,
+  cookieHeader,
+  cookieValue,
+  createCookieJar,
+  parseCookieString,
+  parseSetCookie,
+  splitSetCookieHeader,
+} from "./cookies.mjs"
+import {
   PASS_MODEL_ID,
+  PASS_PEAK_COST,
   PROVIDER,
   buildConfigModels,
   buildDynamicModels,
   createModelMaxOutputStore,
   createRouterPlusFetch,
+  extractEffectiveLimits,
   loadAccountModels,
   normalizeApiBase,
   readRouterPlusUsage,
@@ -18,6 +43,13 @@ import {
   sanitizeSessionId,
   startRouterPlusOAuth,
 } from "./lib.mjs"
+import {
+  apiKeyOf,
+  canRefreshClerk,
+  decodeSessionState,
+  encodeSessionState,
+  sameRouterPlusAccount,
+} from "./session.mjs"
 
 function startMockServer(handler) {
   return new Promise((resolve) => {
@@ -56,9 +88,11 @@ describe("module exports", () => {
   test("plugin instantiates cleanly from both entries", async () => {
     const rp = await routerPlusMod.RouterPlusPlugin({})
     expect(rp.auth.provider).toBe(PROVIDER)
-    expect(rp.auth.methods.length).toBe(3)
+    expect(rp.auth.methods.length).toBe(5)
     expect(rp.auth.options.map((o) => o.key)).toEqual(["pass_only", "disable_auto_cache"])
     expect(rp.auth.options[0].label).toBe("RouterPlus Pass only")
+    expect(typeof rp.auth.refresh).toBe("function")
+    expect(typeof rp.auth.same).toBe("function")
 
     const rpRoot = await rootMod.RouterPlusPlugin({})
     expect(rpRoot.auth.provider).toBe(PROVIDER)
@@ -176,15 +210,39 @@ describe("model discovery", () => {
     expect(models["gpt-6.2-sol"].api.npm).toBe("@ai-sdk/openai")
   })
 
-  test("pass_only restricts dynamic and static models strictly to Pass model", () => {
-    expect(Object.keys(buildConfigModels({ passOnly: true }))).toEqual([PASS_MODEL_ID])
-    const models = buildDynamicModels({
+  test("pass_only restricts dynamic and static models strictly to Pass model and uses peak list pricing", () => {
+    const cfgPassOnly = buildConfigModels({ passOnly: true })
+    expect(Object.keys(cfgPassOnly)).toEqual([PASS_MODEL_ID])
+    expect(cfgPassOnly[PASS_MODEL_ID].cost).toEqual(PASS_PEAK_COST)
+
+    const cfgAll = buildConfigModels({ passOnly: false })
+    expect(cfgAll[PASS_MODEL_ID].cost.input).toBe(0.14)
+    expect(cfgAll[PASS_MODEL_ID].cost.output).toBe(0.22)
+
+    const modelsPassOnly = buildDynamicModels({
       liveItems: sampleLive,
       catalogModels: sampleCatalog,
       apiBase: "https://api.routerplus.com/v1",
       passOnly: true,
     })
-    expect(Object.keys(models)).toEqual([PASS_MODEL_ID])
+    expect(Object.keys(modelsPassOnly)).toEqual([PASS_MODEL_ID])
+    expect(modelsPassOnly[PASS_MODEL_ID].cost).toEqual({
+      input: 0.3,
+      output: 1.2,
+      cache: { read: 0.006, write: 0 },
+    })
+
+    const modelsAll = buildDynamicModels({
+      liveItems: sampleLive,
+      catalogModels: sampleCatalog,
+      apiBase: "https://api.routerplus.com/v1",
+      passOnly: false,
+    })
+    expect(modelsAll[PASS_MODEL_ID].cost).toEqual({
+      input: 0.14,
+      output: 0.22,
+      cache: { read: 0.006, write: 0 },
+    })
   })
 
   test("loadAccountModels marks signIn expired on 401 auth and fellBack on network failure", async () => {
@@ -637,6 +695,8 @@ describe("usage & card actions", () => {
 
     const passWin = usage.windows.find((w) => w.name === "RouterPlus Pass (recent)")
     expect(passWin.aside).toBe(true)
+    expect(passWin.amount).toBeUndefined()
+    expect(passWin.unit).toBeUndefined()
     expect(passWin.display).toContain("1 reqs")
     expect(passWin.display).toContain("$0.42")
 
@@ -645,10 +705,33 @@ describe("usage & card actions", () => {
     expect(limitWin.limit).toBe(25)
     expect(limitWin.resetsAt).toBeTruthy()
 
-    expect(usage.actions.map((a) => a.id)).toEqual(["open-billing", "open-usage", "open-keys"])
+    expect(usage.actions.map((a) => a.id)).toEqual(["open-pass", "open-usage", "open-keys"])
+    expect(runRouterPlusAction("open-pass")).toEqual({ url: "https://app.routerplus.com/console/pass" })
     expect(runRouterPlusAction("open-billing")).toEqual({ url: "https://app.routerplus.com/console/billing" })
     expect(runRouterPlusAction("open-usage")).toEqual({ url: "https://app.routerplus.com/console/usage" })
     expect(runRouterPlusAction("open-keys")).toEqual({ url: "https://app.routerplus.com/console/keys" })
+  })
+
+  test("extractEffectiveLimits reads real /v1/limits array shape and legacy flat shape", () => {
+    const fromArray = extractEffectiveLimits(
+      {
+        limits: [
+          { scope: "platform", rpm: 15000, tpm: 1_000_000_000, concurrency: 2048 },
+          { scope: "org", rpm: 20, tpm: 1_000_000, concurrency: 8 },
+          { scope: "key", rpm: 20, tpm: 1_000_000, concurrency: 8 },
+          { scope: "workspace", rpm: 300, tpm: 1_000_000, concurrency: 8 },
+        ],
+      },
+      { rate_limit: { requests: 300 } },
+    )
+    expect(fromArray).toEqual({
+      name: "Limits (DeepSeek 1214)",
+      aside: true,
+      display: "20 RPM · 1.00M TPM · 8 concurrent",
+    })
+
+    const fromFlat = extractEffectiveLimits({ rpm: 60, tpm: 6_000_000, concurrency: 5 }, null)
+    expect(fromFlat.display).toBe("60 RPM · 6.00M TPM · 5 concurrent")
   })
 
   test("returns signIn expired on 401 auth", async () => {
@@ -662,5 +745,633 @@ describe("usage & card actions", () => {
         }),
     })
     expect(usage.signIn).toBe("expired")
+  })
+})
+
+describe("cookie jar & session state", () => {
+  test("splits combined Set-Cookie with Expires commas and handles deletions", () => {
+    const combined =
+      "tm_s=abc123; Expires=Wed, 06 Jan 2027 02:00:00 GMT; HttpOnly, __Host-rp_clerk_client=xyz; Max-Age=3600; Path=/"
+    const parts = splitSetCookieHeader(combined)
+    expect(parts.length).toBe(2)
+
+    const now = Date.parse("2026-12-30T02:00:00.000Z")
+    const parsed = parseSetCookie(parts[0], now)
+    expect(parsed.name).toBe("tm_s")
+    expect(parsed.value).toBe("abc123")
+    expect(parsed.deleted).toBe(false)
+    expect(parsed.expiresAt).toBe(Date.parse("2027-01-06T02:00:00.000Z"))
+
+    const deleted = parseSetCookie("tm_s=; Max-Age=0", now)
+    expect(deleted.deleted).toBe(true)
+
+    const jar = createCookieJar()
+    applyResponseCookies(jar, new Response("", { headers: { "set-cookie": combined } }), now)
+    expect(cookieValue(jar, "tm_s", now)).toBe("abc123")
+    expect(cookieHeader(jar, now)).toContain("__Host-rp_clerk_client=xyz")
+  })
+
+  test("parseCookieString supports full Cookie header and bare tm_s value", () => {
+    const jar1 = parseCookieString("Cookie: tm_s=tok1; __Host-rp_clerk_client=clk1")
+    expect(cookieValue(jar1, "tm_s")).toBe("tok1")
+    expect(cookieValue(jar1, "__Host-rp_clerk_client")).toBe("clk1")
+
+    const jar2 = parseCookieString("bare_tm_s_value")
+    expect(cookieValue(jar2, "tm_s")).toBe("bare_tm_s_value")
+  })
+
+  test("encode/decode session state and sameRouterPlusAccount upgrade matching", () => {
+    const jar = parseCookieString("tm_s=s1; __Host-rp_clerk_client=c1")
+    const encoded = encodeSessionState({
+      consoleBase: "https://app.routerplus.com/",
+      email: "user@example.com",
+      sessionId: "sess_1",
+      keyId: "kid_1",
+      keyName: "RouterPlus Pass",
+      keyPrefix: "tm_vk_123456",
+      jar,
+    })
+    const decoded = decodeSessionState(encoded)
+    expect(decoded.consoleBase).toBe("https://app.routerplus.com")
+    expect(decoded.email).toBe("user@example.com")
+    expect(canRefreshClerk(decoded)).toBe(true)
+    expect(decodeSessionState("legacy-refresh")).toBeNull()
+
+    const legacy = { type: "api", key: "tm_vk_same_key_12345678" }
+    const upgraded = { type: "oauth", access: "tm_vk_same_key_12345678", refresh: encoded }
+    const other = { type: "api", key: "tm_vk_other_key_99999999" }
+    expect(apiKeyOf(legacy)).toBe("tm_vk_same_key_12345678")
+    expect(apiKeyOf(upgraded)).toBe("tm_vk_same_key_12345678")
+    expect(sameRouterPlusAccount(legacy, upgraded)).toBe(true)
+    expect(sameRouterPlusAccount(legacy, other)).toBeUndefined()
+  })
+})
+
+describe("Clerk console sign-in & refresh", () => {
+  test("supports password + client trust email_code second factor", async () => {
+    const calls = []
+    const mockFetch = async (url, init) => {
+      calls.push({ url, body: init?.body || "" })
+      if (url.includes("/client/sign_ins?")) {
+        return new Response(
+          JSON.stringify({
+            response: {
+              id: "sia_1",
+              status: "needs_client_trust",
+              supported_second_factors: [
+                { strategy: "email_code", safe_identifier: "u***@example.com" },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.includes("/prepare_second_factor")) {
+        return new Response(
+          JSON.stringify({
+            response: { second_factor_verification: { safe_identifier: "u***@example.com" } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.includes("/attempt_second_factor")) {
+        return new Response(
+          JSON.stringify({
+            response: { id: "sia_1", status: "complete", created_session_id: "sess_ok" },
+            client: {
+              sessions: [{ id: "sess_ok", status: "active", last_active_token: { jwt: "jwt_1" } }],
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "set-cookie": "__Host-rp_clerk_client=clerk_c; Max-Age=86400; Path=/",
+            },
+          },
+        )
+      }
+      if (url.endsWith("/auth/clerk/session")) {
+        return new Response("", {
+          status: 302,
+          headers: {
+            location: "/console/pass",
+            "set-cookie": "tm_s=session_tok; Max-Age=604800; HttpOnly; Path=/",
+          },
+        })
+      }
+      return new Response("not found", { status: 404 })
+    }
+
+    const step = await startConsoleSignIn({
+      consoleBase: "https://app.routerplus.com",
+      email: "user@example.com",
+      password: "pw",
+      fetchImpl: mockFetch,
+    })
+    expect(step.state).toBe("needs_code")
+    expect(step.stage).toBe("second_factor")
+    expect(step.strategy).toBe("email_code")
+
+    const completed = await submitVerificationCode({
+      consoleBase: "https://app.routerplus.com",
+      challenge: step,
+      code: "123 456",
+      jar: step.jar,
+      fetchImpl: mockFetch,
+    })
+    expect(completed.state).toBe("complete")
+    expect(completed.sessionId).toBe("sess_ok")
+
+    const exchanged = await exchangeClerkSession({
+      consoleBase: "https://app.routerplus.com",
+      sessionId: completed.sessionId,
+      clerkJwt: completed.clerkJwt,
+      jar: completed.jar,
+      fetchImpl: mockFetch,
+    })
+    expect(cookieValue(exchanged.jar, "tm_s")).toBe("session_tok")
+    expect(calls.some((c) => c.body.includes("code=123456"))).toBe(true)
+  })
+
+  test("supports passwordless email OTP (first_factor) and handles missing email_code factor", async () => {
+    const otpFetch = async (url, init) => {
+      if (url.includes("/client/sign_ins?")) {
+        expect(init.body).toBe("identifier=sso%40example.com")
+        return new Response(
+          JSON.stringify({
+            response: {
+              id: "sia_otp",
+              status: "needs_first_factor",
+              supported_first_factors: [
+                { strategy: "email_code", email_address_id: "ea_1", safe_identifier: "s***@example.com" },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.includes("/prepare_first_factor")) {
+        return new Response(
+          JSON.stringify({ response: { first_factor_verification: { safe_identifier: "s***@example.com" } } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      if (url.includes("/attempt_first_factor")) {
+        return new Response(
+          JSON.stringify({
+            response: { status: "complete", created_session_id: "sess_otp" },
+            client: {
+              sessions: [{ id: "sess_otp", status: "active", last_active_token: { jwt: "jwt_otp" } }],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )
+      }
+      return new Response("{}", { status: 404 })
+    }
+
+    const step = await startConsoleSignIn({
+      consoleBase: "https://app.routerplus.com",
+      email: "sso@example.com",
+      password: "",
+      fetchImpl: otpFetch,
+    })
+    expect(step.state).toBe("needs_code")
+    expect(step.stage).toBe("first_factor")
+
+    const done = await submitVerificationCode({
+      consoleBase: "https://app.routerplus.com",
+      challenge: step,
+      code: "654-321",
+      jar: step.jar,
+      fetchImpl: otpFetch,
+    })
+    expect(done.state).toBe("complete")
+    expect(done.clerkJwt).toBe("jwt_otp")
+
+    await expect(
+      startConsoleSignIn({
+        consoleBase: "https://app.routerplus.com",
+        email: "nopass@example.com",
+        password: "",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              response: { id: "sia_no", status: "needs_first_factor", supported_first_factors: [{ strategy: "password" }] },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      }),
+    ).rejects.toThrow("Browser Session Cookie")
+  })
+
+  test("surfaces clear guidance on 429 and Cloudflare challenge and refreshes tm_s", async () => {
+    await expect(
+      startConsoleSignIn({
+        consoleBase: "https://app.routerplus.com",
+        email: "u@example.com",
+        password: "pw",
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ errors: [{ message: "Too many requests" }] }), {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "60" },
+          }),
+      }),
+    ).rejects.toThrow("Browser Session Cookie")
+
+    await expect(
+      startConsoleSignIn({
+        consoleBase: "https://app.routerplus.com",
+        email: "u@example.com",
+        password: "pw",
+        fetchImpl: async () =>
+          new Response("<html>Just a moment... cf-challenge</html>", {
+            status: 403,
+            headers: { "cf-mitigated": "challenge" },
+          }),
+      }),
+    ).rejects.toThrow("Cloudflare")
+
+    const jar = parseCookieString("__Host-rp_clerk_client=cc1")
+    const refreshed = await refreshConsoleSession({
+      consoleBase: "https://app.routerplus.com",
+      jar,
+      fetchImpl: async (url) => {
+        if (url.includes("/__clerk/v1/client?")) {
+          return new Response(
+            JSON.stringify({ response: { sessions: [{ id: "sid_9", status: "active" }] } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )
+        }
+        if (url.includes("/tokens?")) {
+          return new Response(JSON.stringify({ jwt: "fresh_jwt" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        if (url.endsWith("/auth/clerk/session")) {
+          return new Response("", {
+            status: 302,
+            headers: { location: "/console/pass", "set-cookie": "tm_s=new_tm_s; Max-Age=604800" },
+          })
+        }
+        return new Response("", { status: 404 })
+      },
+    })
+    expect(cookieValue(refreshed.jar, "tm_s")).toBe("new_tm_s")
+    expect(refreshed.sessionId).toBe("sid_9")
+  })
+})
+
+describe("console HTML parsers & key sync", () => {
+  const samplePassHtml = `
+    <div data-url="/console/pass/status?org=11111111-2222-3333-4444-555555555555"></div>
+    <div class="ps-used"><strong>$0.82</strong> of $125 used</div>
+    <div class="ps-bar" aria-label="0.66% used"></div>
+    <div class="ps-facts">
+      <span>Renews January 29 for $5</span>
+      <span>$25 is open now</span>
+    </div>
+    <button role="switch" aria-checked="true" aria-label="Pay as you go"></button>
+    <div class="ps-tier on">
+      <span class="ps-tier-name"><b>Pass</b><span>$125 of usage</span></span>
+      <span class="ps-tier-price">$5 a month</span>
+    </div>
+    <table class="ps-keys"><tbody>
+      <tr>
+        <td>Credit Key <span class="muted">tm_vk_cred1234…</span></td>
+        <td>Credit only</td>
+        <td><input name="key_id" value="k_cred"><input name="payer" value="pass"></td>
+      </tr>
+      <tr>
+        <td>RouterPlus Pass <span class="muted">tm_vk_pass9999…</span></td>
+        <td>Pass first</td>
+        <td><input name="key_id" value="k_pass"><input name="payer" value="credit"></td>
+      </tr>
+    </tbody></table>
+  `
+
+  test("parses active Pass page, year rollover, under-$0.01, marker, inactive, and semantic fallback", () => {
+    const now = new Date("2026-12-30T02:00:00.000Z")
+    expect(parseRenewalDate("Renews January 29 for $5", now)).toBe("2027-01-29T00:00:00.000Z")
+
+    const parsed = parsePassHtml(samplePassHtml, { now })
+    expect(parsed.active).toBe(true)
+    expect(parsed.orgId).toBe("11111111-2222-3333-4444-555555555555")
+    expect(parsed.usedAmount).toBe(0.82)
+    expect(parsed.limitAmount).toBe(125)
+    expect(parsed.usedPercent).toBe(0.66)
+    expect(parsed.renewsAt).toBe("2027-01-29T00:00:00.000Z")
+    expect(parsed.renew).toBe("auto")
+    expect(parsed.openNowAmount).toBe(25)
+    expect(parsed.payAsYouGo).toBe(true)
+
+    const under = parsePassHtml('<div class="ps-used">under $0.01 of $125 used</div>', { now })
+    expect(under.active).toBe(true)
+    expect(under.underOneCent).toBe(true)
+    expect(under.usedAmount).toBe(0)
+    expect(under.limitAmount).toBe(125)
+
+    const renamedClasses = parsePassHtml(
+      "<main><h1>Subscription</h1><p>$12.50 of $260 used</p><p>Ends February 15</p></main>",
+      { now },
+    )
+    expect(renamedClasses.active).toBe(true)
+    expect(renamedClasses.usedAmount).toBe(12.5)
+    expect(renamedClasses.limitAmount).toBe(260)
+    expect(renamedClasses.renew).toBe("off")
+    expect(renamedClasses.renewsAt).toBe("2027-02-15T00:00:00.000Z")
+
+    const inactive = parsePassHtml("<main><p>No active plan</p></main>", { now })
+    expect(inactive.active).toBe(false)
+  })
+
+  test("parses keys table and ensurePassKey prefers Pass-first key or creates when missing", async () => {
+    const keysHtml = `
+      <div class="kx-tr"><div role="columnheader">Name</div></div>
+      <div class="kx-tr">
+        <span class="nm">RouterPlus Pass</span>
+        <div class="kx-sub">Old credit</div>
+        <div class="kx-pre"><span>tm_vk_cred1234…</span></div>
+        <span class="pill">Active</span>
+        <button data-key-copy="k_cred">Copy</button>
+      </div>
+      <div class="kx-tr">
+        <span class="nm">RouterPlus Pass</span>
+        <div class="kx-sub">Pass key</div>
+        <div class="kx-pre"><span>tm_vk_pass9999…</span></div>
+        <span class="pill">Active</span>
+        <button data-key-copy="k_pass">Copy</button>
+      </div>
+      <div class="kx-tr off">
+        <span class="nm">RouterPlus Pass</span>
+        <div class="kx-pre"><span>tm_vk_dead0000…</span></div>
+        <span class="pill down">Disabled</span>
+        <button data-key-copy="k_dead">Copy</button>
+      </div>
+    `
+    const parsedKeys = parseKeysHtml(keysHtml)
+    expect(parsedKeys.length).toBe(3)
+    expect(parsedKeys[2].active).toBe(false)
+
+    const payers = parsePassPayersHtml(samplePassHtml)
+    const reused = await ensurePassKey({
+      consoleBase: "https://app.routerplus.com",
+      jar: parseCookieString("tm_s=ok"),
+      payers,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/console/keys") && (!init?.method || init.method === "GET")) {
+          return new Response(keysHtml, { status: 200 })
+        }
+        if (url.endsWith("/console/keys/copy")) {
+          expect(JSON.parse(init.body)).toEqual({ key_id: "k_pass" })
+          return new Response(JSON.stringify({ key_id: "k_pass", key: "tm_vk_pass9999_full" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+        }
+        return new Response("", { status: 404 })
+      },
+    })
+    expect(reused.created).toBe(false)
+    expect(reused.key).toBe("tm_vk_pass9999_full")
+    expect(reused.payer).toBe("pass")
+
+    const created = await ensurePassKey({
+      consoleBase: "https://app.routerplus.com",
+      jar: parseCookieString("tm_s=ok"),
+      payers: [],
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/console/keys") && (!init?.method || init.method === "GET")) {
+          return new Response("<div>empty</div>", { status: 200 })
+        }
+        if (url.endsWith("/console/keys") && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({ key_id: "k_new", name: "RouterPlus Pass", key_prefix: "tm_vk_new111", key: "tm_vk_new111_full", copyable: true }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          )
+        }
+        return new Response("", { status: 404 })
+      },
+    })
+    expect(created.created).toBe(true)
+    expect(created.keyId).toBe("k_new")
+  })
+
+  test("buildConsoleMagpieUsage warns on Credit-only key and keeps Credit balance aside", () => {
+    const pass = parsePassHtml(samplePassHtml, { now: new Date("2026-12-30T02:00:00.000Z") })
+    const usage = buildConsoleMagpieUsage({
+      pass,
+      me: { email: "daniel@example.com", balance_usd: 0 },
+      apiKey: "tm_vk_cred1234_secret",
+      limitsWindow: { name: "Limits (DeepSeek 1214)", aside: true, display: "20 RPM · 1.00M TPM · 8 concurrent" },
+    })
+    expect(usage.plan).toBe("RouterPlus Pass")
+    expect(usage.user).toBe("daniel@example.com")
+    expect(usage.balance).toBe("$0.00")
+    expect(usage.until).toBe("2027-01-29T00:00:00.000Z")
+    expect(usage.renew).toBe("auto")
+
+    const mainWin = usage.windows[0]
+    expect(mainWin.aside).toBeUndefined()
+    expect(mainWin.used).toBe(0.66)
+    expect(mainWin.amount).toBe(0.82)
+    expect(mainWin.limit).toBe(125)
+    expect(mainWin.unit).toBe("USD")
+    expect(mainWin.marker).toBe(20)
+    expect(mainWin.display).toBe("$0.82 / $125.00 · $25.00 open now")
+
+    expect(usage.windows.find((w) => w.name === "Key billing")?.aside).toBe(true)
+    const creditWin = usage.windows.find((w) => w.name === "Credit balance")
+    expect(creditWin.aside).toBe(true)
+    expect(creditWin.balance).toBe(0)
+  })
+})
+
+describe("plugin end-to-end compatibility & refresh", () => {
+  test("in-place Cookie upgrade preserves existing API key and custom baseURL without creating a new key", async () => {
+    let createKeyCalls = 0
+    const plugin = await routerPlusMod.RouterPlusPlugin(
+      { magpie: { cardActions: true } },
+      {
+        fetch: async (url, init) => {
+          if (url.endsWith("/api/me")) {
+            return new Response(JSON.stringify({ email: "owner@example.com", balance_usd: 0 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          if (url.endsWith("/console/pass")) {
+            return new Response(
+              '<div class="ps-used">$0.82 of $125 used</div><div class="ps-facts"><span>Renews January 29 for $5</span></div>',
+              { status: 200 },
+            )
+          }
+          if (url.endsWith("/console/keys") && init?.method === "POST") {
+            createKeyCalls += 1
+          }
+          return new Response("", { status: 404 })
+        },
+      },
+    )
+
+    const existing = {
+      type: "api",
+      key: "tm_vk_existing_keep_me",
+      metadata: { baseURL: "https://api-in.routerplus.com/v1" },
+    }
+    const cookieMethod = plugin.auth.methods.find((m) => m.label.includes("Browser Session Cookie"))
+    const started = await cookieMethod.authorize(
+      { cookie: "tm_s=s_valid; __Host-rp_clerk_client=cc_valid" },
+      { account: existing },
+    )
+    const upgraded = await started.callback()
+    expect(upgraded.type).toBe("success")
+    expect(upgraded.access).toBe("tm_vk_existing_keep_me")
+    expect(upgraded.metadata.baseURL).toBe("https://api-in.routerplus.com/v1")
+    expect(createKeyCalls).toBe(0)
+    expect(plugin.auth.same(existing, { type: "oauth", access: upgraded.access, refresh: upgraded.refresh })).toBe(true)
+
+    const loaded = await plugin.auth.loader(async () => ({
+      type: "oauth",
+      access: upgraded.access,
+      refresh: upgraded.refresh,
+      metadata: upgraded.metadata,
+    }))
+    expect(loaded.baseURL).toBe("https://api-in.routerplus.com/v1")
+    expect(loaded.apiKey).toBe("tm_vk_existing_keep_me")
+  })
+
+  test("usage silently refreshes expired tm_s under auth.lock, falls back with signIn:kept, and sync-key persists", async () => {
+    let savedAuth = null
+    let lockCalls = 0
+    let passAttempts = 0
+    let failRefresh = false
+
+    const initialAuth = {
+      type: "oauth",
+      access: "tm_vk_old_123456",
+      refresh: encodeSessionState({
+        consoleBase: "https://app.routerplus.com",
+        email: "owner@example.com",
+        sessionId: "sid_1",
+        jar: parseCookieString("tm_s=stale; __Host-rp_clerk_client=cc_1"),
+      }),
+      expires: Date.now() - 1000,
+    }
+
+    const plugin = await routerPlusMod.RouterPlusPlugin(
+      {
+        magpie: { cardActions: true },
+        client: {
+          auth: {
+            lock: async (_opts, fn) => {
+              lockCalls += 1
+              return fn(savedAuth ?? initialAuth)
+            },
+            set: async ({ body }) => {
+              savedAuth = body
+            },
+          },
+        },
+      },
+      {
+        fetch: async (url, init) => {
+          const cookie = new Headers(init?.headers).get("cookie") || ""
+          if (url.includes("/__clerk/v1/client?")) {
+            if (failRefresh) return new Response(JSON.stringify({ errors: [{ message: "revoked" }] }), { status: 401 })
+            return new Response(
+              JSON.stringify({ response: { sessions: [{ id: "sid_1", status: "active" }] } }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            )
+          }
+          if (url.includes("/tokens?")) {
+            return new Response(JSON.stringify({ jwt: "jwt_new" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          if (url.endsWith("/auth/clerk/session")) {
+            return new Response("", {
+              status: 302,
+              headers: { location: "/console/pass", "set-cookie": "tm_s=fresh_cookie; Max-Age=604800" },
+            })
+          }
+          if (url.endsWith("/api/me")) {
+            if (cookie.includes("stale")) return new Response("", { status: 401 })
+            return new Response(JSON.stringify({ email: "owner@example.com", balance_usd: 0 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          if (url.endsWith("/console/pass")) {
+            passAttempts += 1
+            if (cookie.includes("stale")) return new Response("", { status: 302, headers: { location: "/login" } })
+            return new Response('<div class="ps-used">$1.20 of $125 used</div>', { status: 200 })
+          }
+          if (url.endsWith("/console/keys") && (!init?.method || init.method === "GET")) {
+            return new Response(
+              '<div class="kx-tr"><span class="nm">RouterPlus Pass</span><div class="kx-pre"><span>tm_vk_sync…</span></div><span class="pill">Active</span><button data-key-copy="k_sync">Copy</button></div>',
+              { status: 200 },
+            )
+          }
+          if (url.endsWith("/console/keys/copy")) {
+            return new Response(JSON.stringify({ key_id: "k_sync", key: "tm_vk_synced_key" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          if (url.endsWith("/usage")) {
+            return new Response(
+              JSON.stringify({
+                balance_usd: 0,
+                spent_usd: 0,
+                recent_attempts: [
+                  { model: PASS_MODEL_ID, cost_usd: 0, inference_cost_usd: 0.05, input_tokens: 100, output_tokens: 50 },
+                ],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            )
+          }
+          if (url.endsWith("/key")) {
+            return new Response(JSON.stringify({ data: { label: "Magpie" } }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          if (url.includes("/limits")) {
+            return new Response(JSON.stringify({ limits: [{ scope: "org", rpm: 20, tpm: 1_000_000, concurrency: 8 }] }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            })
+          }
+          return new Response("", { status: 404 })
+        },
+      },
+    )
+
+    // 1) Silent refresh succeeds
+    const usage = await plugin.auth.usage(async () => initialAuth)
+    expect(lockCalls).toBe(1)
+    expect(passAttempts).toBe(2)
+    expect(usage.windows[0].amount).toBe(1.2)
+    expect(usage.actions.map((a) => a.id)).toContain("sync-key")
+    expect(cookieValue(decodeSessionState(savedAuth.refresh).jar, "tm_s")).toBe("fresh_cookie")
+
+    // 2) sync-key action updates stored API key
+    const syncRes = await plugin.auth.action(async () => savedAuth, {}, { id: "sync-key" })
+    expect(syncRes.messages.zh).toContain("已同步")
+    expect(savedAuth.access).toBe("tm_vk_synced_key")
+
+    // 3) When refresh fails, graceful API fallback with signIn: "kept"
+    failRefresh = true
+    const degraded = await plugin.auth.usage(async () => initialAuth)
+    expect(degraded.signIn).toBe("kept")
+    expect(degraded.error).toContain("session expired")
+    expect(degraded.windows.find((w) => w.name === "RouterPlus Pass (recent)").amount).toBeUndefined()
+    expect(degraded.windows.find((w) => w.name === "Limits (DeepSeek 1214)").display).toBe(
+      "20 RPM · 1.00M TPM · 8 concurrent",
+    )
   })
 })

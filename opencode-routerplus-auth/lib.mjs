@@ -1,5 +1,17 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { createServer } from "node:http"
+import {
+  SessionExpiredError,
+  buildConsoleMagpieUsage,
+  fetchMe,
+  fetchPassPage,
+} from "./console.mjs"
+import {
+  DEFAULT_PASS_KEY_NAME,
+  apiKeyOf,
+  canRefreshClerk,
+  decodeSessionState,
+} from "./session.mjs"
 
 export const PROVIDER = "routerplus"
 export const PROVIDER_NAME = "RouterPlus"
@@ -8,8 +20,15 @@ export const DEFAULT_CONSOLE_BASE = "https://app.routerplus.com"
 export const ICON_URL = "https://app.routerplus.com/favicon.svg"
 export const KEYS_URL = "https://app.routerplus.com/console/keys"
 export const BILLING_URL = "https://app.routerplus.com/console/billing"
+export const PASS_URL = "https://app.routerplus.com/console/pass"
 export const USAGE_URL = "https://app.routerplus.com/console/usage"
 export const PASS_MODEL_ID = "deepseek/deepseek-v4.1-flash-1214"
+export const PASS_PEAK_COST = Object.freeze({
+  input: 0.3,
+  output: 1.2,
+  cache_read: 0.006,
+  cache_write: 0,
+})
 export const DEFAULT_MAX_CONCURRENCY = 5
 
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60_000
@@ -277,6 +296,14 @@ export function resolveOptions(pluginOptions = {}, magpie, authMetadata) {
     opts.appReferer === undefined || opts.appReferer === null
       ? DEFAULT_APP_REFERER
       : String(opts.appReferer).trim()
+  const keyName =
+    typeof opts.keyName === "string" && opts.keyName.trim()
+      ? opts.keyName.trim()
+      : DEFAULT_PASS_KEY_NAME
+  const userAgent =
+    typeof opts.userAgent === "string" && opts.userAgent.trim()
+      ? opts.userAgent.trim()
+      : ""
 
   return {
     pass_only: readBool(passOnlyRaw !== undefined ? passOnlyRaw : opts.pass_only, false),
@@ -296,6 +323,8 @@ export function resolveOptions(pluginOptions = {}, magpie, authMetadata) {
     serverTools: normalizeServerTools(opts.serverTools),
     appTitle,
     appReferer,
+    keyName,
+    userAgent,
   }
 }
 
@@ -490,6 +519,7 @@ export function buildConfigModels({ passOnly = false } = {}) {
 
   const out = {}
   for (const spec of specs) {
+    const cost = passOnly && spec.id === PASS_MODEL_ID ? PASS_PEAK_COST : spec.cost
     out[spec.id] = {
       name: spec.name,
       npm: spec.npm,
@@ -498,10 +528,10 @@ export function buildConfigModels({ passOnly = false } = {}) {
       tool_call: true,
       modalities: { input: spec.inputModalities, output: ["text"] },
       cost: {
-        input: spec.cost.input,
-        output: spec.cost.output,
-        cache_read: spec.cost.cache_read,
-        cache_write: spec.cost.cache_write,
+        input: cost.input,
+        output: cost.output,
+        cache_read: cost.cache_read,
+        cache_write: cost.cache_write,
       },
       variants: makeVariants(spec.efforts),
       ...(spec.tag ? { tag: spec.tag } : {}),
@@ -522,6 +552,7 @@ function buildFallbackModelsMap(apiBase, passOnly, maxOutputStore) {
       maxOutputStore.set(spec.id, spec.catalogMaxOutput)
     }
     const { input, attachment } = mapInputModalities(spec.inputModalities)
+    const cost = passOnly && spec.id === PASS_MODEL_ID ? PASS_PEAK_COST : spec.cost
     out[spec.id] = {
       id: spec.id,
       providerID: PROVIDER,
@@ -541,9 +572,9 @@ function buildFallbackModelsMap(apiBase, passOnly, maxOutputStore) {
         ...(spec.interleaved ? { interleaved: true } : {}),
       },
       cost: {
-        input: spec.cost.input,
-        output: spec.cost.output,
-        cache: { read: spec.cost.cache_read, write: spec.cost.cache_write },
+        input: cost.input,
+        output: cost.output,
+        cache: { read: cost.cache_read, write: cost.cache_write },
       },
       variants: makeVariants(spec.efforts),
       release_date: spec.released ?? "",
@@ -627,15 +658,22 @@ export function buildDynamicModels({ liveItems, catalogModels, apiBase, passOnly
         output: { text: true, image: false, audio: false, video: false, pdf: false },
         ...(interleaved ? { interleaved: true } : {}),
       },
-      cost: meta?.pricing_usd_per_million
-        ? costFromCatalog(meta.pricing_usd_per_million)
-        : fallback
+      cost:
+        passOnly && id === PASS_MODEL_ID
           ? {
-              input: fallback.cost.input,
-              output: fallback.cost.output,
-              cache: { read: fallback.cost.cache_read, write: fallback.cost.cache_write },
+              input: PASS_PEAK_COST.input,
+              output: PASS_PEAK_COST.output,
+              cache: { read: PASS_PEAK_COST.cache_read, write: PASS_PEAK_COST.cache_write },
             }
-          : { input: 0, output: 0, cache: { read: 0, write: 0 } },
+          : meta?.pricing_usd_per_million
+            ? costFromCatalog(meta.pricing_usd_per_million)
+            : fallback
+              ? {
+                  input: fallback.cost.input,
+                  output: fallback.cost.output,
+                  cache: { read: fallback.cost.cache_read, write: fallback.cost.cache_write },
+                }
+              : { input: 0, output: 0, cache: { read: 0, write: 0 } },
       variants: makeVariants(efforts),
       release_date: meta?.released ?? fallback?.released ?? "",
       ...(id === PASS_MODEL_ID ? { tag: "Pass" } : {}),
@@ -709,7 +747,8 @@ export async function loadAccountModels({
   timeoutMs = DEFAULT_META_TIMEOUT_MS,
   maxOutputStore,
 }) {
-  if (auth?.type !== "api" || !auth?.key) {
+  const apiKey = apiKeyOf(auth)
+  if (!apiKey) {
     return buildFallbackModelsMap(apiBase, passOnly, maxOutputStore)
   }
 
@@ -722,7 +761,7 @@ export async function loadAccountModels({
   try {
     liveRes = await fetchImpl(modelsUrl, {
       headers: {
-        authorization: `Bearer ${auth.key}`,
+        authorization: `Bearer ${apiKey}`,
         accept: "application/json",
       },
       signal: AbortSignal.timeout(timeoutMs),
@@ -1844,26 +1883,91 @@ async function fetchJsonSafe(url, apiKey, fetchImpl, timeoutMs) {
   }
 }
 
-export async function readRouterPlusUsage({
-  auth,
-  apiBase,
-  consoleBase = DEFAULT_CONSOLE_BASE,
-  passOnly = false,
-  cardActions = false,
-  fetchImpl = fetch,
-  timeoutMs = DEFAULT_META_TIMEOUT_MS,
-}) {
-  if (auth?.type !== "api" || !auth?.key) {
-    return { plan: PROVIDER_NAME, error: "Sign in to RouterPlus to read usage.", windows: [] }
+function minPositive(values) {
+  let min = null
+  for (const raw of values) {
+    const n = asNumber(raw, null)
+    if (n !== null && n > 0 && (min === null || n < min)) {
+      min = n
+    }
   }
+  return min
+}
 
+function buildKeyLimitWindow(keyData) {
+  const keyLimit = asNumber(keyData?.limit, 0)
+  if (!(keyLimit > 0)) return null
+  const spentInPeriod = asNumber(keyData?.usage_in_period ?? keyData?.usage, 0)
+  const resetsAt = nextResetForPeriod(keyData?.limit_reset)
+  return {
+    name: keyData?.limit_reset ? `Key limit (${keyData.limit_reset})` : "Key spend limit",
+    amount: spentInPeriod,
+    limit: keyLimit,
+    unit: "USD",
+    display: `${formatUsd(spentInPeriod)} / ${formatUsd(keyLimit)}`,
+    ...(resetsAt ? { resetsAt } : {}),
+  }
+}
+
+export function extractEffectiveLimits(limitsData, keyData) {
+  const scopes = Array.isArray(limitsData?.limits) ? limitsData.limits : null
+  const rpm = scopes?.length
+    ? minPositive(scopes.map((s) => s?.rpm))
+    : (asNumber(limitsData?.rpm, null) ??
+      asNumber(limitsData?.effective?.rpm, null) ??
+      asNumber(keyData?.rate_limit?.requests, null))
+  const tpm = scopes?.length
+    ? minPositive(scopes.map((s) => s?.tpm))
+    : (asNumber(limitsData?.tpm, null) ?? asNumber(limitsData?.effective?.tpm, null))
+  const concurrency = scopes?.length
+    ? minPositive(scopes.map((s) => s?.concurrency))
+    : (asNumber(limitsData?.concurrency, null) ?? asNumber(limitsData?.effective?.concurrency, null))
+
+  const parts = []
+  if (rpm !== null && rpm > 0) parts.push(`${Math.round(rpm)} RPM`)
+  if (tpm !== null && tpm > 0) parts.push(`${formatTokens(tpm)} TPM`)
+  if (concurrency !== null && concurrency > 0) parts.push(`${Math.round(concurrency)} concurrent`)
+  if (parts.length === 0) return null
+  return {
+    name: "Limits (DeepSeek 1214)",
+    aside: true,
+    display: parts.join(" · "),
+  }
+}
+
+function buildActions({ cardActions, hasSession }) {
+  if (!cardActions) return undefined
+  const actions = [
+    { id: "open-pass", label: "Pass Console", labels: { zh: "Pass 控制台" } },
+    { id: "open-usage", label: "Usage & Logs", labels: { zh: "用量与日志" } },
+    { id: "open-keys", label: "API Keys", labels: { zh: "API 密钥" } },
+  ]
+  if (hasSession) {
+    actions.push({ id: "sync-key", label: "Sync Pass key", labels: { zh: "同步 Pass Key" } })
+  }
+  return actions
+}
+
+async function readApiUsageOnly({
+  apiKey,
+  accountId,
+  apiBase,
+  passOnly,
+  actions,
+  fetchImpl,
+  reqTimeout,
+  prefetchedKeyRes,
+  prefetchedLimitsRes,
+}) {
   const base = normalizeApiBase(apiBase)
-  const reqTimeout = Math.min(timeoutMs, 10_000)
-
   const [usageRes, keyRes, limitsRes] = await Promise.all([
-    fetchJsonSafe(`${base}/usage`, auth.key, fetchImpl, reqTimeout),
-    fetchJsonSafe(`${base}/key`, auth.key, fetchImpl, reqTimeout),
-    fetchJsonSafe(`${base}/limits?model=${encodeURIComponent(PASS_MODEL_ID)}`, auth.key, fetchImpl, reqTimeout),
+    fetchJsonSafe(`${base}/usage`, apiKey, fetchImpl, reqTimeout),
+    prefetchedKeyRes !== undefined
+      ? Promise.resolve(prefetchedKeyRes)
+      : fetchJsonSafe(`${base}/key`, apiKey, fetchImpl, reqTimeout),
+    prefetchedLimitsRes !== undefined
+      ? Promise.resolve(prefetchedLimitsRes)
+      : fetchJsonSafe(`${base}/limits?model=${encodeURIComponent(PASS_MODEL_ID)}`, apiKey, fetchImpl, reqTimeout),
   ])
 
   if (usageRes.expired || keyRes.expired || limitsRes.expired) {
@@ -1905,22 +2009,10 @@ export async function readRouterPlusUsage({
 
   const windows = []
 
-  // 1. Key spend limit (real quota bar only when explicitly configured on key)
-  const keyLimit = asNumber(keyData?.limit, 0)
-  if (keyLimit > 0) {
-    const spentInPeriod = asNumber(keyData?.usage_in_period ?? keyData?.usage, 0)
-    const resetsAt = nextResetForPeriod(keyData?.limit_reset)
-    windows.push({
-      name: keyData?.limit_reset ? `Key limit (${keyData.limit_reset})` : "Key spend limit",
-      amount: spentInPeriod,
-      limit: keyLimit,
-      unit: "USD",
-      display: `${formatUsd(spentInPeriod)} / ${formatUsd(keyLimit)}`,
-      ...(resetsAt ? { resetsAt } : {}),
-    })
-  }
+  const keyLimitWindow = buildKeyLimitWindow(keyData)
+  if (keyLimitWindow) windows.push(keyLimitWindow)
 
-  // 2. Prepaid credit balance — MUST stay aside: true so $0 credit never disables a RouterPlus Pass account!
+  // Prepaid credit balance stays aside: true so $0 credit never disables a Pass account.
   const balanceUsd = asNumber(usageData?.balance_usd, null)
   if (balanceUsd !== null) {
     const spentUsd = asNumber(usageData?.spent_usd, null)
@@ -1932,7 +2024,7 @@ export async function readRouterPlusUsage({
     })
   }
 
-  // 3. Recent RouterPlus Pass activity (aside: informational only)
+  // Informational text-only window (no amount/unit so Magpie never renders a fake 100% bar).
   if (passAttempts.length > 0) {
     let inTok = 0
     let outTok = 0
@@ -1942,57 +2034,152 @@ export async function readRouterPlusUsage({
       outTok += asNumber(a?.output_tokens, 0)
       listUsd += asNumber(a?.inference_cost_usd, 0)
     }
-    const totalTok = inTok + outTok
     const listNote = listUsd > 0 ? ` · ~${formatUsd(listUsd)} list value` : ""
     windows.push({
       name: "RouterPlus Pass (recent)",
       aside: true,
-      amount: totalTok,
-      unit: "tokens",
       display: `${passAttempts.length} reqs · ${formatTokens(inTok)} in · ${formatTokens(outTok)} out${listNote}`,
     })
   }
 
-  // 4. Effective rate limits (aside: informational only)
-  const rpm =
-    asNumber(limitsData?.rpm, null) ??
-    asNumber(limitsData?.effective?.rpm, null) ??
-    asNumber(keyData?.rate_limit?.requests, null)
-  const tpm = asNumber(limitsData?.tpm, null) ?? asNumber(limitsData?.effective?.tpm, null)
-  const concurrency =
-    asNumber(limitsData?.concurrency, null) ?? asNumber(limitsData?.effective?.concurrency, null)
-
-  const limitParts = []
-  if (rpm !== null && rpm > 0) limitParts.push(`${Math.round(rpm)} RPM`)
-  if (tpm !== null && tpm > 0) limitParts.push(`${formatTokens(tpm)} TPM`)
-  if (concurrency !== null && concurrency > 0) limitParts.push(`${Math.round(concurrency)} concurrent`)
-  if (limitParts.length > 0) {
-    windows.push({
-      name: "Limits (DeepSeek 1214)",
-      aside: true,
-      display: limitParts.join(" · "),
-    })
-  }
-
-  const actions = cardActions
-    ? [
-        { id: "open-billing", label: "Billing & Pass", labels: { zh: "账单与 Pass" } },
-        { id: "open-usage", label: "Usage & Logs", labels: { zh: "用量与日志" } },
-        { id: "open-keys", label: "API Keys", labels: { zh: "API 密钥" } },
-      ]
-    : undefined
+  const limitsWindow = extractEffectiveLimits(limitsData, keyData)
+  if (limitsWindow) windows.push(limitsWindow)
 
   return {
     plan,
-    ...(keyData?.label || auth?.accountId ? { user: keyData?.label || auth.accountId } : {}),
+    ...(keyData?.label || accountId ? { user: keyData?.label || accountId } : {}),
     ...(balanceUsd !== null ? { balance: formatUsd(balanceUsd) } : {}),
     windows,
     ...(actions ? { actions } : {}),
   }
 }
 
+export async function readRouterPlusUsage({
+  auth,
+  apiBase,
+  consoleBase = DEFAULT_CONSOLE_BASE,
+  passOnly = false,
+  cardActions = false,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_META_TIMEOUT_MS,
+  userAgent = "",
+  refreshSession,
+}) {
+  const apiKey = apiKeyOf(auth)
+  const state = decodeSessionState(auth?.refresh)
+  if (!apiKey && !state) {
+    return { plan: PROVIDER_NAME, error: "Sign in to RouterPlus to read usage.", windows: [] }
+  }
+
+  const reqTimeout = Math.min(timeoutMs, 10_000)
+  const actions = buildActions({ cardActions, hasSession: Boolean(state) })
+
+  if (state) {
+    const base = normalizeApiBase(apiBase)
+    const consoleRoot = normalizeConsoleBase(state.consoleBase || consoleBase)
+    const readConsoleOnce = async (jar) => {
+      const [me, pass] = await Promise.all([
+        fetchMe({ consoleBase: consoleRoot, jar, fetchImpl, userAgent }),
+        fetchPassPage({ consoleBase: consoleRoot, jar, fetchImpl, userAgent }),
+      ])
+      return { me, pass }
+    }
+
+    const [keyRes, limitsRes] = apiKey
+      ? await Promise.all([
+          fetchJsonSafe(`${base}/key`, apiKey, fetchImpl, reqTimeout),
+          fetchJsonSafe(`${base}/limits?model=${encodeURIComponent(PASS_MODEL_ID)}`, apiKey, fetchImpl, reqTimeout),
+        ])
+      : [{ ok: false, data: null }, { ok: false, data: null }]
+
+    const keyData = keyRes.ok ? keyRes.data?.data ?? keyRes.data : null
+    const limitsData = limitsRes.ok ? limitsRes.data : null
+    const keyLimitWindow = buildKeyLimitWindow(keyData)
+    const limitsWindow = extractEffectiveLimits(limitsData, keyData)
+
+    try {
+      const { me, pass } = await readConsoleOnce(state.jar)
+      return buildConsoleMagpieUsage({
+        pass,
+        me,
+        apiKey,
+        limitsWindow,
+        keyLimitWindow,
+        actions,
+      })
+    } catch (err) {
+      if (err instanceof SessionExpiredError && canRefreshClerk(state) && typeof refreshSession === "function") {
+        try {
+          const refreshed = await refreshSession(state)
+          if (refreshed?.jar) {
+            const { me, pass } = await readConsoleOnce(refreshed.jar)
+            return buildConsoleMagpieUsage({
+              pass,
+              me,
+              apiKey,
+              limitsWindow,
+              keyLimitWindow,
+              actions,
+            })
+          }
+        } catch {
+          // Fall through to graceful API fallback with signIn: "kept"
+        }
+      }
+
+      const fallbackMessage =
+        err instanceof SessionExpiredError
+          ? "RouterPlus console session expired; sign in again to refresh Pass quota."
+          : `RouterPlus Pass quota read failed: ${err?.message || "console error"}`
+
+      if (apiKey) {
+        const fallback = await readApiUsageOnly({
+          apiKey,
+          accountId: state.email || auth?.accountId,
+          apiBase,
+          passOnly,
+          actions,
+          fetchImpl,
+          reqTimeout,
+          prefetchedKeyRes: keyRes,
+          prefetchedLimitsRes: limitsRes,
+        })
+        return {
+          ...fallback,
+          ...(state.email ? { user: state.email } : {}),
+          error: fallbackMessage,
+          signIn: "kept",
+        }
+      }
+
+      return {
+        plan: PROVIDER_NAME,
+        ...(state.email ? { user: state.email } : {}),
+        error: fallbackMessage,
+        signIn: "kept",
+        windows: [
+          ...(keyLimitWindow ? [keyLimitWindow] : []),
+          ...(limitsWindow ? [limitsWindow] : []),
+        ],
+        ...(actions ? { actions } : {}),
+      }
+    }
+  }
+
+  return readApiUsageOnly({
+    apiKey,
+    accountId: auth?.accountId,
+    apiBase,
+    passOnly,
+    actions,
+    fetchImpl,
+    reqTimeout,
+  })
+}
+
 export function runRouterPlusAction(id, consoleBase = DEFAULT_CONSOLE_BASE) {
   const root = normalizeConsoleBase(consoleBase)
+  if (id === "open-pass") return { url: `${root}/console/pass` }
   if (id === "open-billing") return { url: `${root}/console/billing` }
   if (id === "open-usage") return { url: `${root}/console/usage` }
   if (id === "open-keys") return { url: `${root}/console/keys` }

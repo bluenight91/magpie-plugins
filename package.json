@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugins",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass)",
   "type": "module",
   "main": "./index.mjs",
@@ -30,8 +30,8 @@
     "name": "RouterPlus",
     "icon": "https://app.routerplus.com/favicon.svg",
     "summary": {
-      "en": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass).",
-      "zh": "RouterPlus（支持 RouterPlus Pass）的 Magpie / OpenCode 供应商插件。"
+      "en": "Magpie / OpenCode provider plugin for RouterPlus with web-console RouterPlus Pass quota tracking, peak list pricing in pass-only mode, and backward-compatible API key support.",
+      "zh": "RouterPlus（支持 RouterPlus Pass）的 Magpie / OpenCode 供应商插件，支持通过控制台会话准确显示 Pass 月度额度与 pass_only 峰值牌价，并完全兼容已有 API key 配置。"
     }
   }
 }

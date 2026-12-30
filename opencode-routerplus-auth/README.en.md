@@ -1,6 +1,6 @@
 # RouterPlus (with RouterPlus Pass support)
 
-Connect the RouterPlus gateway to Magpie as a model provider with first-class **[RouterPlus Pass](https://app.routerplus.com/pass)** (`deepseek/deepseek-v4.1-flash-1214`) support, while also supporting other chat models in the RouterPlus catalog over `/v1/messages`, `/v1/responses`, and `/v1/chat/completions`.
+Connect the RouterPlus gateway to Magpie as a model provider with first-class **[RouterPlus Pass](https://app.routerplus.com/pass)** (`deepseek/deepseek-v4.1-flash-1214`) support, accurate Pass monthly quota tracking via web console session, and dynamic access to other chat models over `/v1/messages`, `/v1/responses`, and `/v1/chat/completions`.
 
 **[中文 → README.md](README.md)** | Sources & compliance: [NOTICE.md](NOTICE.md)
 
@@ -13,26 +13,32 @@ Connect the RouterPlus gateway to Magpie as a model provider with first-class **
 - Default concurrency limit: `5` (matches base RouterPlus Pass; RouterPlus Pass Plus allows 10, RouterPlus Pass Max allows 20)
 - Zero npm runtime dependencies (built-in Bun / Node / Web APIs only)
 
-## RouterPlus Pass notes
+## RouterPlus Pass notes & quota accuracy
 
-- `deepseek/deepseek-v4.1-flash-1214` is pinned first with tag `Pass`, `1,040,000` context window, and `163,840` declared output limit (catalog max is `943,718`).
-- Streaming requests to the Pass model receive an `1,830s` total deadline (matching RouterPlus's documented 1,800s stream limit plus 30s grace).
+- `deepseek/deepseek-v4.1-flash-1214` is pinned first with tag `Pass`, `1,040,000` context window, `163,840` declared output limit (catalog max is `943,718`), and `1,830s` streaming deadline.
+- **Pricing**: when `pass_only: true`, static model pricing switches to **RouterPlus Pass peak list price** (`$0.30` input, `$0.006` cached input, `$1.20` output per 1M tokens) to match Pass metering. Otherwise pricing follows `/api/models.json`.
 - No `x-tm-tools` header is attached by default, so requests remain eligible for Pass coverage.
 - Keys marked **Use credit only** or attached to a routing policy bypass the Pass; paid server tools and batch requests always bill credit.
-- Public RouterPlus APIs do not currently expose remaining Pass allowance. The plugin detects recent Pass-covered attempts (`cost_usd === 0` in `/v1/usage`) and marks the prepaid credit window `aside: true`, ensuring a `$0` credit balance never causes Magpie's router to treat a Pass account as exhausted. Use the card action buttons to view full Pass usage in the Console.
+- **Why web console session is needed for exact quota**: public `GET /v1/usage` only returns prepaid credit balance and the latest 20 attempts, without cumulative Pass spend or plan allowance. Signing in with a console session reads `/api/me` and `/console/pass` directly for exact `$used / $limit`, percentage, renewal date/status, first-24h unlock marker, and `Credit only` key warnings.
+- **Full backward compatibility**: existing API-key-only accounts keep working without any config change. The misleading fake 100% progress bar on `RouterPlus Pass (recent)` is removed (text-only display), and `/v1/limits` array parsing is fixed to show effective `org`/`key` limits. Prepaid credit stays `aside: true` so `$0` credit never disables a Pass account.
 
 ## Features
 
-- **Three sign-in methods**:
-  1. `RouterPlus API key` (`tm_vk_…`)
+- **Five sign-in methods**:
+  1. `RouterPlus API key` (`tm_vk_…`, no console cookie stored)
   2. `Sign in with RouterPlus (Browser)` (OAuth 2.0 PKCE `S256` with local loopback callback)
-  3. `RouterPlus API key (Custom region / gateway URL)` (e.g. `https://api-in.routerplus.com/v1`)
-- **Dynamic model discovery**: merges `GET /v1/models` with `GET /api/models.json` (10-minute cache), skips `rp-*` Cursor aliases and non-chat models, maps Anthropic/Responses/Chat dialects automatically, and keeps per-key `input_modalities`.
-- **Request hygiene**: resolves conflicting `max_tokens`/`max_completion_tokens`, removes invalid/non-positive token limits and clamps above catalog max, maps `reasoning` objects to `reasoning_effort`, enforces `store: false` on `/v1/responses`, and strips internal `x-magpie-*` headers.
-- **Three-tier timeouts & cancellation**: `60s` first-byte timeout, `90s` SSE idle timeout (reset by every chunk including 15s keep-alives), `630s` total timeout (`1,830s` for Pass streams), and immediate caller `AbortSignal` propagation.
-- **Error normalization & safe pre-commit retries**: retries once only on safe pre-commit transient failures (network error, `503` `health`/`guardrails_unavailable`/`gateway_error`, `502` `model_unavailable`, or Cloudflare non-JSON `502`); remaps upstream relayed `401` (`x-tm-error-origin: upstream`) to `502` with `X-Magpie-Sign-In: kept`; normalizes Cloudflare HTML/text `502`/`504` responses into surface-native JSON errors.
-- **Zero-buffering SSE guard**: forwards chunks immediately while tracking stream terminators; emits a single surface-native error event (never followed by `[DONE]`) on idle timeout, deadline expiration, read failure, or premature EOF.
-- **Declarative options & card actions**: `pass_only` (filters models and blocks non-Pass calls locally with `403`), `disable_auto_cache` (`x-tm-auto-cache: off`), and Console shortcuts for Billing & Pass, Usage & Logs, and API Keys.
+  3. `RouterPlus Console (Email & Password / Email Code · Pass quota)` (Clerk sign-in with email OTP/TOTP second factor, or leave password blank for passwordless email code when enabled on the account)
+  4. `RouterPlus Console (Browser Session Cookie · Pass quota)` (paste `Cookie` header from `app.routerplus.com` or raw `tm_s`; include `__Host-rp_clerk_client` for silent renewal; ideal for SSO logins, Cloudflare challenges, or shared proxy IP `429` limits)
+  5. `RouterPlus API key (Custom region / gateway URL)` (e.g. `https://api-in.routerplus.com/v1`)
+- **In-place account upgrade**: re-signing in on an existing API-key account preserves its `tm_vk_…` key and custom `baseURL`/`consoleURL` metadata without creating duplicate keys or duplicate rows (`auth.same`).
+- **Silent refresh & graceful fallback**: renews the 7-day `tm_s` cookie via `auth.refresh` (`refreshLead: 12h`) and `client.auth.lock`; falls back to `/v1/usage` with `signIn: "kept"` if the console session expires so inference keeps running.
+- **Dynamic model discovery, request hygiene, three-tier timeouts, safe retries, zero-buffering SSE guard**: merges `GET /v1/models` with `GET /api/models.json`, maps Anthropic/Responses/Chat dialects automatically, strips `x-magpie-*` headers, remaps upstream `401` to `502`, and emits native terminal error frames on interrupted streams.
+- **Card actions**: Pass Console (`/console/pass`), Usage & Logs (`/console/usage`), API Keys (`/console/keys`), plus `Sync Pass key` (`sync-key`) when signed in with a console session.
+
+## Security boundary
+
+- API keys and optional console cookies are stored only by Magpie inside `plugin-auth.json` (`0600`). The plugin writes no credential files and logs no secrets.
+- Console cookies (`tm_s` / `__Host-rp_clerk_client`) carry broader permissions than inference-only API keys (billing & key pages). Use API-key-only sign-in if you prefer not to store a console session.
 
 ## Install & Usage
 
@@ -46,14 +52,14 @@ magpie plugin add ./opencode-routerplus-auth
 # Sign in
 magpie plugin login routerplus
 
-# Optional: restrict to RouterPlus Pass model only
-# Use magpie-plugins when installed from GitHub, or opencode-routerplus-auth for standalone local install
+# Upgrade an existing account in place (preserves key and options)
+magpie plugin login routerplus --account "API key …9496"
+
+# Optional: restrict to RouterPlus Pass model (uses peak list price)
 magpie plugin options magpie-plugins '{"pass_only": true}'
 
-# Test the Pass model
+# Test and inspect usage
 magpie provider test routerplus deepseek/deepseek-v4.1-flash-1214
-
-# Inspect usage and limits
 magpie quota
 ```
 
@@ -61,10 +67,12 @@ magpie quota
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `pass_only` | `false` | Expose and allow only `deepseek/deepseek-v4.1-flash-1214` |
+| `pass_only` | `false` | Expose and allow only `deepseek/deepseek-v4.1-flash-1214` (with Pass peak list pricing) |
 | `disable_auto_cache` | `false` | Send `x-tm-auto-cache: off` |
 | `baseURL` | `https://api.routerplus.com/v1` | Custom gateway base URL |
 | `consoleURL` | `https://app.routerplus.com` | Custom console base URL |
+| `keyName` | `RouterPlus Pass` | Virtual key name reused/created on fresh console sign-in |
+| `userAgent` | `""` | Optional User-Agent header for console requests |
 | `maxConcurrency` | `5` | Concurrent requests per account (1–1000) |
 | `firstByteTimeoutMs` | `60000` | First-byte header timeout (ms) |
 | `streamIdleTimeoutMs` | `90000` | SSE idle timeout (ms) |
