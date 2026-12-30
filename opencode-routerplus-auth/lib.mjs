@@ -3,8 +3,10 @@ import { createServer } from "node:http"
 import {
   SessionExpiredError,
   buildConsoleMagpieUsage,
+  fetchLimitsPage,
   fetchMe,
   fetchPassPage,
+  formatRateLimits,
 } from "./console.mjs"
 import {
   DEFAULT_PASS_KEY_NAME,
@@ -1909,7 +1911,7 @@ function buildKeyLimitWindow(keyData) {
   }
 }
 
-export function extractEffectiveLimits(limitsData, keyData) {
+export function extractEffectiveLimits(limitsData, keyData, { name = "Limits (Credit)" } = {}) {
   const scopes = Array.isArray(limitsData?.limits) ? limitsData.limits : null
   const rpm = scopes?.length
     ? minPositive(scopes.map((s) => s?.rpm))
@@ -1923,15 +1925,12 @@ export function extractEffectiveLimits(limitsData, keyData) {
     ? minPositive(scopes.map((s) => s?.concurrency))
     : (asNumber(limitsData?.concurrency, null) ?? asNumber(limitsData?.effective?.concurrency, null))
 
-  const parts = []
-  if (rpm !== null && rpm > 0) parts.push(`${Math.round(rpm)} RPM`)
-  if (tpm !== null && tpm > 0) parts.push(`${formatTokens(tpm)} TPM`)
-  if (concurrency !== null && concurrency > 0) parts.push(`${Math.round(concurrency)} concurrent`)
-  if (parts.length === 0) return null
+  const display = formatRateLimits({ rpm, tpm, concurrency })
+  if (!display) return null
   return {
-    name: "Limits (DeepSeek 1214)",
+    name,
     aside: true,
-    display: parts.join(" · "),
+    display,
   }
 }
 
@@ -2042,7 +2041,9 @@ async function readApiUsageOnly({
     })
   }
 
-  const limitsWindow = extractEffectiveLimits(limitsData, keyData)
+  const limitsWindow = extractEffectiveLimits(limitsData, keyData, {
+    name: hasPassSignal ? "Limits (Credit / Gateway)" : "Limits (Gateway)",
+  })
   if (limitsWindow) windows.push(limitsWindow)
 
   return {
@@ -2078,11 +2079,15 @@ export async function readRouterPlusUsage({
     const base = normalizeApiBase(apiBase)
     const consoleRoot = normalizeConsoleBase(state.consoleBase || consoleBase)
     const readConsoleOnce = async (jar) => {
-      const [me, pass] = await Promise.all([
+      const [me, pass, limitsPage] = await Promise.all([
         fetchMe({ consoleBase: consoleRoot, jar, fetchImpl, userAgent }),
         fetchPassPage({ consoleBase: consoleRoot, jar, fetchImpl, userAgent }),
+        fetchLimitsPage({ consoleBase: consoleRoot, jar, fetchImpl, userAgent }).catch((err) => {
+          if (err instanceof SessionExpiredError) throw err
+          return null
+        }),
       ])
-      return { me, pass }
+      return { me, pass, limitsPage }
     }
 
     const [keyRes, limitsRes] = apiKey
@@ -2095,15 +2100,19 @@ export async function readRouterPlusUsage({
     const keyData = keyRes.ok ? keyRes.data?.data ?? keyRes.data : null
     const limitsData = limitsRes.ok ? limitsRes.data : null
     const keyLimitWindow = buildKeyLimitWindow(keyData)
-    const limitsWindow = extractEffectiveLimits(limitsData, keyData)
+    const creditLimitsWindow = extractEffectiveLimits(limitsData, keyData, {
+      name: "Limits (Credit)",
+    })
 
     try {
-      const { me, pass } = await readConsoleOnce(state.jar)
+      const { me, pass, limitsPage } = await readConsoleOnce(state.jar)
       return buildConsoleMagpieUsage({
         pass,
         me,
         apiKey,
-        limitsWindow,
+        passOnly,
+        limitsPage,
+        creditLimitsWindow,
         keyLimitWindow,
         actions,
       })
@@ -2112,12 +2121,14 @@ export async function readRouterPlusUsage({
         try {
           const refreshed = await refreshSession(state)
           if (refreshed?.jar) {
-            const { me, pass } = await readConsoleOnce(refreshed.jar)
+            const { me, pass, limitsPage } = await readConsoleOnce(refreshed.jar)
             return buildConsoleMagpieUsage({
               pass,
               me,
               apiKey,
-              limitsWindow,
+              passOnly,
+              limitsPage,
+              creditLimitsWindow,
               keyLimitWindow,
               actions,
             })
@@ -2159,7 +2170,7 @@ export async function readRouterPlusUsage({
         signIn: "kept",
         windows: [
           ...(keyLimitWindow ? [keyLimitWindow] : []),
-          ...(limitsWindow ? [limitsWindow] : []),
+          ...(creditLimitsWindow ? [creditLimitsWindow] : []),
         ],
         ...(actions ? { actions } : {}),
       }

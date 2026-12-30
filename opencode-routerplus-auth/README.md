@@ -23,8 +23,8 @@
 - **使用 Pass 的密钥要求**：在 RouterPlus 控制台创建的密钥不能开启 **Use credit only**，且不能绑定 routing policy；付费 server tools 和 batch 请求始终走预付余额。
 - **准确额度同步**：
   - 公开网关 `GET /v1/usage` 仅返回预付余额与最近 20 条请求，不含 Pass 累计已用金额与套餐上限。
-  - 绑定控制台会话（邮箱或浏览器 Cookie 登录）后，插件直接读取 `/api/me` 与 `/console/pass`，精确展示 `$已用 / $总额`、百分比、续费时间与自动续费状态，以及首日 24h 20% 可用上限标记（`marker`）；若当前密钥在控制台被设为 `Credit only`，卡片会附加提醒。
-  - 仍使用纯 API key 登录的账号完全兼容：插件已移除此前 `RouterPlus Pass (recent)` 的 `amount`/`unit` 字段，以纯文本展示最近 20 条请求活动，避免出现虚假的 `剩余 100%` 满格进度条；同时修复 `GET /v1/limits` 数组解析，正确显示 `org`/`key` 有效限流。
+  - 绑定控制台会话（邮箱或浏览器 Cookie 登录）后，插件直接读取 `/api/me`、`/console/pass` 与 `/console/limits`，精确展示 `$已用 / $总额`、百分比、续费时间与自动续费状态、首日 24h 20% 可用上限标记（`marker`），以及独立于 Credit 限流的 `Limits (Pass)`（如 `60 RPM · 6M TPM · 5 concurrent`）；`pass_only: true` 仅展示 `Limits (Pass)`，`pass_only: false` 同时展示 `Limits (Pass)` 与 `Limits (Credit)`（来自 `/v1/limits`）。若当前密钥在控制台被设为 `Credit only`，卡片会提示并仅显示 `Limits (Credit)`。
+  - 仍使用纯 API key 登录的账号完全兼容：插件已移除此前 `RouterPlus Pass (recent)` 的 `amount`/`unit` 字段，以纯文本展示最近 20 条请求活动，避免出现虚假的 `剩余 100%` 满格进度条；同时修复 `GET /v1/limits` 数组解析，并将其明确标注为 `Limits (Credit / Gateway)`（未购预付余额时为 `20 RPM` 试用限流，非 Pass 限流）。
   - 预付余额窗口始终保持 `aside: true`，余额为 `$0` 时不会影响 Pass 账号路由。
 
 ## 主要功能

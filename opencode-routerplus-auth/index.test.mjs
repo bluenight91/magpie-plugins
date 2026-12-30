@@ -13,9 +13,11 @@ import {
   buildConsoleMagpieUsage,
   ensurePassKey,
   parseKeysHtml,
+  parseLimitsHtml,
   parsePassHtml,
   parsePassPayersHtml,
   parseRenewalDate,
+  resolvePassLimits,
 } from "./console.mjs"
 import {
   applyResponseCookies,
@@ -725,13 +727,21 @@ describe("usage & card actions", () => {
       { rate_limit: { requests: 300 } },
     )
     expect(fromArray).toEqual({
-      name: "Limits (DeepSeek 1214)",
+      name: "Limits (Credit)",
       aside: true,
-      display: "20 RPM · 1.00M TPM · 8 concurrent",
+      display: "20 RPM · 1M TPM · 8 concurrent",
     })
 
-    const fromFlat = extractEffectiveLimits({ rpm: 60, tpm: 6_000_000, concurrency: 5 }, null)
-    expect(fromFlat.display).toBe("60 RPM · 6.00M TPM · 5 concurrent")
+    const fromFlat = extractEffectiveLimits(
+      { rpm: 60, tpm: 6_000_000, concurrency: 5 },
+      null,
+      { name: "Limits (Credit / Gateway)" },
+    )
+    expect(fromFlat).toEqual({
+      name: "Limits (Credit / Gateway)",
+      aside: true,
+      display: "60 RPM · 6M TPM · 5 concurrent",
+    })
   })
 
   test("returns signIn expired on 401 auth", async () => {
@@ -1159,21 +1169,66 @@ describe("console HTML parsers & key sync", () => {
     expect(created.keyId).toBe("k_new")
   })
 
-  test("buildConsoleMagpieUsage warns on Credit-only key and keeps Credit balance aside", () => {
+  test("parseLimitsHtml and resolvePassLimits parse live Pass limits and tier fallbacks", () => {
+    const htmlPass = `<section class="lm-sec" aria-labelledby="lm-pass"><h2 id="lm-pass">RouterPlus Pass</h2><p>Requests your pass pays for: 5 at once, 60 a minute and 6M tokens a minute. Requests that use credit do not count toward these limits.</p></section>`
+    expect(parseLimitsHtml(htmlPass)).toEqual({
+      passLimits: { rpm: 60, tpm: 6_000_000, concurrency: 5 },
+    })
+
+    const htmlPlus = `<section aria-labelledby="lm-pass"><p>Requests your pass pays for: 10 at once, 120 a minute and 12M tokens a minute.</p></section>`
+    expect(parseLimitsHtml(htmlPlus)).toEqual({
+      passLimits: { rpm: 120, tpm: 12_000_000, concurrency: 10 },
+    })
+
+    const htmlMax = `<section aria-labelledby="lm-pass"><p>Requests your pass pays for: 20 at once, 300 a minute and 30M tokens a minute.</p></section>`
+    expect(parseLimitsHtml(htmlMax)).toEqual({
+      passLimits: { rpm: 300, tpm: 30_000_000, concurrency: 20 },
+    })
+
+    expect(parseLimitsHtml("<main><p>No pass section</p></main>")).toEqual({ passLimits: null })
+
+    expect(resolvePassLimits({ active: true, plan: "Pass" }, null)).toEqual({
+      rpm: 60,
+      tpm: 6_000_000,
+      concurrency: 5,
+    })
+    expect(resolvePassLimits({ active: true, plan: "Pass Plus" }, null)).toEqual({
+      rpm: 120,
+      tpm: 12_000_000,
+      concurrency: 10,
+    })
+    expect(resolvePassLimits({ active: true, plan: "Pass", limitAmount: 1500 }, null)).toEqual({
+      rpm: 300,
+      tpm: 30_000_000,
+      concurrency: 20,
+    })
+    expect(resolvePassLimits({ active: false }, null)).toBeNull()
+  })
+
+  test("buildConsoleMagpieUsage separates Pass and Credit limits across all 4 modes", () => {
     const pass = parsePassHtml(samplePassHtml, { now: new Date("2026-12-30T02:00:00.000Z") })
-    const usage = buildConsoleMagpieUsage({
+    const creditLimitsWindow = {
+      name: "Limits (Credit)",
+      aside: true,
+      display: "20 RPM · 1M TPM · 8 concurrent",
+    }
+    const limitsPage = { passLimits: { rpm: 60, tpm: 6_000_000, concurrency: 5 } }
+
+    // 1) Active Pass + Pass-first key + passOnly:true -> ONLY Limits (Pass)
+    const uPassOnly = buildConsoleMagpieUsage({
       pass,
       me: { email: "daniel@example.com", balance_usd: 0 },
-      apiKey: "tm_vk_cred1234_secret",
-      limitsWindow: { name: "Limits (DeepSeek 1214)", aside: true, display: "20 RPM · 1.00M TPM · 8 concurrent" },
+      apiKey: "tm_vk_pass9999_secret",
+      passOnly: true,
+      limitsPage,
+      creditLimitsWindow,
     })
-    expect(usage.plan).toBe("RouterPlus Pass")
-    expect(usage.user).toBe("daniel@example.com")
-    expect(usage.balance).toBe("$0.00")
-    expect(usage.until).toBe("2027-01-29T00:00:00.000Z")
-    expect(usage.renew).toBe("auto")
-
-    const mainWin = usage.windows[0]
+    expect(uPassOnly.plan).toBe("RouterPlus Pass")
+    expect(uPassOnly.user).toBe("daniel@example.com")
+    expect(uPassOnly.balance).toBe("$0.00")
+    expect(uPassOnly.until).toBe("2027-01-29T00:00:00.000Z")
+    expect(uPassOnly.renew).toBe("auto")
+    const mainWin = uPassOnly.windows[0]
     expect(mainWin.aside).toBeUndefined()
     expect(mainWin.used).toBe(0.66)
     expect(mainWin.amount).toBe(0.82)
@@ -1181,11 +1236,59 @@ describe("console HTML parsers & key sync", () => {
     expect(mainWin.unit).toBe("USD")
     expect(mainWin.marker).toBe(20)
     expect(mainWin.display).toBe("$0.82 / $125.00 · $25.00 open now")
-
-    expect(usage.windows.find((w) => w.name === "Key billing")?.aside).toBe(true)
-    const creditWin = usage.windows.find((w) => w.name === "Credit balance")
+    expect(uPassOnly.windows.find((w) => w.name === "Limits (Pass)")?.display).toBe(
+      "60 RPM · 6M TPM · 5 concurrent",
+    )
+    expect(uPassOnly.windows.find((w) => w.name === "Limits (Credit)")).toBeUndefined()
+    expect(uPassOnly.windows.find((w) => w.name === "Key billing")).toBeUndefined()
+    const creditWin = uPassOnly.windows.find((w) => w.name === "Credit balance")
     expect(creditWin.aside).toBe(true)
     expect(creditWin.balance).toBe(0)
+
+    // 2) Active Pass + Pass-first key + passOnly:false -> BOTH Limits (Pass) and Limits (Credit)
+    const uBoth = buildConsoleMagpieUsage({
+      pass,
+      me: { email: "daniel@example.com", balance_usd: 10 },
+      apiKey: "tm_vk_pass9999_secret",
+      passOnly: false,
+      limitsPage,
+      creditLimitsWindow,
+    })
+    expect(uBoth.windows.find((w) => w.name === "Limits (Pass)")?.display).toBe(
+      "60 RPM · 6M TPM · 5 concurrent",
+    )
+    expect(uBoth.windows.find((w) => w.name === "Limits (Credit)")?.display).toBe(
+      "20 RPM · 1M TPM · 8 concurrent",
+    )
+
+    // 3) Active Pass + Credit-only key -> Key billing warning + Limits (Credit), NO Limits (Pass)
+    const uCreditKey = buildConsoleMagpieUsage({
+      pass,
+      me: { email: "daniel@example.com", balance_usd: 0 },
+      apiKey: "tm_vk_cred1234_secret",
+      passOnly: true,
+      limitsPage,
+      creditLimitsWindow,
+    })
+    expect(uCreditKey.windows.find((w) => w.name === "Key billing")?.aside).toBe(true)
+    expect(uCreditKey.windows.find((w) => w.name === "Limits (Pass)")).toBeUndefined()
+    expect(uCreditKey.windows.find((w) => w.name === "Limits (Credit)")?.display).toBe(
+      "20 RPM · 1M TPM · 8 concurrent",
+    )
+
+    // 4) Inactive Pass -> Limits (Credit) only
+    const uInactive = buildConsoleMagpieUsage({
+      pass: { active: false, payers: [] },
+      me: { email: "daniel@example.com", balance_usd: 5 },
+      apiKey: "tm_vk_any",
+      passOnly: false,
+      limitsPage,
+      creditLimitsWindow,
+    })
+    expect(uInactive.windows.find((w) => w.name === "Limits (Pass)")).toBeUndefined()
+    expect(uInactive.windows.find((w) => w.name === "Limits (Credit)")?.display).toBe(
+      "20 RPM · 1M TPM · 8 concurrent",
+    )
   })
 })
 
@@ -1248,6 +1351,7 @@ describe("plugin end-to-end compatibility & refresh", () => {
     let lockCalls = 0
     let passAttempts = 0
     let failRefresh = false
+    let failLimitsPage = false
 
     const initialAuth = {
       type: "oauth",
@@ -1310,6 +1414,14 @@ describe("plugin end-to-end compatibility & refresh", () => {
             if (cookie.includes("stale")) return new Response("", { status: 302, headers: { location: "/login" } })
             return new Response('<div class="ps-used">$1.20 of $125 used</div>', { status: 200 })
           }
+          if (url.endsWith("/console/limits")) {
+            if (cookie.includes("stale")) return new Response("", { status: 302, headers: { location: "/login" } })
+            if (failLimitsPage) return new Response("server error", { status: 500 })
+            return new Response(
+              '<section aria-labelledby="lm-pass"><p>Requests your pass pays for: 10 at once, 120 a minute and 12M tokens a minute.</p></section>',
+              { status: 200 },
+            )
+          }
           if (url.endsWith("/console/keys") && (!init?.method || init.method === "GET")) {
             return new Response(
               '<div class="kx-tr"><span class="nm">RouterPlus Pass</span><div class="kx-pre"><span>tm_vk_sync…</span></div><span class="pill">Active</span><button data-key-copy="k_sync">Copy</button></div>',
@@ -1351,13 +1463,27 @@ describe("plugin end-to-end compatibility & refresh", () => {
       },
     )
 
-    // 1) Silent refresh succeeds
+    // 1) Silent refresh succeeds and renders live /console/limits Pass limits
     const usage = await plugin.auth.usage(async () => initialAuth)
     expect(lockCalls).toBe(1)
     expect(passAttempts).toBe(2)
     expect(usage.windows[0].amount).toBe(1.2)
+    expect(usage.windows.find((w) => w.name === "Limits (Pass)")?.display).toBe(
+      "120 RPM · 12M TPM · 10 concurrent",
+    )
+    expect(usage.windows.find((w) => w.name === "Limits (Credit)")?.display).toBe(
+      "20 RPM · 1M TPM · 8 concurrent",
+    )
     expect(usage.actions.map((a) => a.id)).toContain("sync-key")
     expect(cookieValue(decodeSessionState(savedAuth.refresh).jar, "tm_s")).toBe("fresh_cookie")
+
+    // 1b) Transient /console/limits 500 falls back cleanly to tier defaults without breaking Pass quota
+    failLimitsPage = true
+    const usageLimitsDown = await plugin.auth.usage(async () => savedAuth)
+    expect(usageLimitsDown.windows[0].amount).toBe(1.2)
+    expect(usageLimitsDown.windows.find((w) => w.name === "Limits (Pass)")?.display).toBe(
+      "60 RPM · 6M TPM · 5 concurrent",
+    )
 
     // 2) sync-key action updates stored API key
     const syncRes = await plugin.auth.action(async () => savedAuth, {}, { id: "sync-key" })
@@ -1370,8 +1496,8 @@ describe("plugin end-to-end compatibility & refresh", () => {
     expect(degraded.signIn).toBe("kept")
     expect(degraded.error).toContain("session expired")
     expect(degraded.windows.find((w) => w.name === "RouterPlus Pass (recent)").amount).toBeUndefined()
-    expect(degraded.windows.find((w) => w.name === "Limits (DeepSeek 1214)").display).toBe(
-      "20 RPM · 1.00M TPM · 8 concurrent",
+    expect(degraded.windows.find((w) => w.name === "Limits (Credit / Gateway)").display).toBe(
+      "20 RPM · 1M TPM · 8 concurrent",
     )
   })
 })

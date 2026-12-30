@@ -461,6 +461,75 @@ export async function fetchMe({
   return data
 }
 
+export const PASS_TIER_LIMITS = Object.freeze({
+  pass: Object.freeze({ rpm: 60, tpm: 6_000_000, concurrency: 5 }),
+  "pass plus": Object.freeze({ rpm: 120, tpm: 12_000_000, concurrency: 10 }),
+  "pass max": Object.freeze({ rpm: 300, tpm: 30_000_000, concurrency: 20 }),
+})
+
+export function formatRateTokens(n) {
+  const val = Number(n)
+  if (!Number.isFinite(val) || val <= 0) return ""
+  const fmt = (v, unit) => `${Number(v.toFixed(2))}${unit}`
+  if (val >= 1_000_000_000) return fmt(val / 1_000_000_000, "B")
+  if (val >= 1_000_000) return fmt(val / 1_000_000, "M")
+  if (val >= 1_000) return fmt(val / 1_000, "K")
+  return String(Math.round(val))
+}
+
+export function formatRateLimits({ rpm, tpm, concurrency } = {}) {
+  const parts = []
+  if (Number.isFinite(Number(rpm)) && Number(rpm) > 0) parts.push(`${Math.round(Number(rpm))} RPM`)
+  if (Number.isFinite(Number(tpm)) && Number(tpm) > 0) parts.push(`${formatRateTokens(tpm)} TPM`)
+  if (Number.isFinite(Number(concurrency)) && Number(concurrency) > 0) {
+    parts.push(`${Math.round(Number(concurrency))} concurrent`)
+  }
+  return parts.join(" · ")
+}
+
+export function parseLimitsHtml(html) {
+  const src = String(html ?? "")
+  const secMatch = /<section\b[^>]*aria-labelledby=["']lm-pass["'][^>]*>([\s\S]*?)<\/section>/i.exec(src)
+  const targetText = stripTags(secMatch ? secMatch[1] : src)
+  const m =
+    /Requests your pass pays for:\s*([\d,]+)\s+at\s+once,\s*([\d,]+)\s+a\s+minute\s+and\s+([\d.,]+)\s*([KMB]?)\s+tokens\s+a\s+minute/i.exec(
+      targetText,
+    )
+  if (!m) return { passLimits: null }
+  const concurrency = Number(m[1].replace(/,/g, ""))
+  const rpm = Number(m[2].replace(/,/g, ""))
+  const tpmBase = Number(m[3].replace(/,/g, ""))
+  const mult = { K: 1_000, M: 1_000_000, B: 1_000_000_000 }[m[4].toUpperCase()] || 1
+  const tpm = tpmBase * mult
+  if (!(concurrency > 0) && !(rpm > 0) && !(tpm > 0)) {
+    return { passLimits: null }
+  }
+  return {
+    passLimits: {
+      ...(rpm > 0 ? { rpm } : {}),
+      ...(tpm > 0 ? { tpm } : {}),
+      ...(concurrency > 0 ? { concurrency } : {}),
+    },
+  }
+}
+
+export function resolvePassLimits(pass, limitsPage) {
+  if (!pass?.active) return null
+  const live = limitsPage?.passLimits
+  if (live && (live.rpm > 0 || live.tpm > 0 || live.concurrency > 0)) {
+    return live
+  }
+  const plan = String(pass.plan ?? "").toLowerCase()
+  if (plan.includes("max")) return PASS_TIER_LIMITS["pass max"]
+  if (plan.includes("plus")) return PASS_TIER_LIMITS["pass plus"]
+  const limitAmount = Number(pass.limitAmount)
+  if (Number.isFinite(limitAmount)) {
+    if (limitAmount >= 1500) return PASS_TIER_LIMITS["pass max"]
+    if (limitAmount >= 260) return PASS_TIER_LIMITS["pass plus"]
+  }
+  return PASS_TIER_LIMITS.pass
+}
+
 export async function fetchPassPage({
   consoleBase = DEFAULT_CONSOLE_URL,
   jar,
@@ -477,6 +546,23 @@ export async function fetchPassPage({
     signal,
   })
   return parsePassHtml(html, { now })
+}
+
+export async function fetchLimitsPage({
+  consoleBase = DEFAULT_CONSOLE_URL,
+  jar,
+  fetchImpl = fetch,
+  userAgent,
+  signal,
+}) {
+  const html = await fetchConsoleText(`${consoleBase}/console/limits`, {
+    jar,
+    consoleBase,
+    fetchImpl,
+    userAgent,
+    signal,
+  })
+  return parseLimitsHtml(html)
 }
 
 export async function fetchKeysList({
@@ -684,12 +770,16 @@ export function buildConsoleMagpieUsage({
   pass,
   me,
   apiKey,
+  passOnly = false,
+  limitsPage,
+  creditLimitsWindow,
   limitsWindow,
   keyLimitWindow,
   actions,
 } = {}) {
   const windows = []
   const out = { windows }
+  const effectiveCreditLimits = creditLimitsWindow ?? limitsWindow ?? null
 
   if (me?.email) out.user = me.email
 
@@ -697,6 +787,9 @@ export function buildConsoleMagpieUsage({
   const creditBalance = creditRaw !== undefined ? Number(creditRaw) : NaN
   const hasCredit = Number.isFinite(creditBalance)
   if (hasCredit) out.balance = fmtUsd(creditBalance)
+
+  const matchedKey = pass?.active ? matchKeyPayer(apiKey, pass.payers) : null
+  const isCreditOnlyKey = matchedKey?.payer === "credit"
 
   if (pass?.active) {
     const planName = formatPlanName(pass.plan)
@@ -741,8 +834,7 @@ export function buildConsoleMagpieUsage({
     }
     windows.push(win)
 
-    const matchedKey = matchKeyPayer(apiKey, pass.payers)
-    if (matchedKey?.payer === "credit") {
+    if (isCreditOnlyKey) {
       windows.push({
         name: "Key billing",
         display: "Set to Credit only — switch to Pass first in Console",
@@ -769,8 +861,21 @@ export function buildConsoleMagpieUsage({
     })
   }
 
-  if (limitsWindow) {
-    windows.push(limitsWindow)
+  if (pass?.active && !isCreditOnlyKey) {
+    const passLimits = resolvePassLimits(pass, limitsPage)
+    const passLimitsDisplay = formatRateLimits(passLimits)
+    if (passLimitsDisplay) {
+      windows.push({
+        name: "Limits (Pass)",
+        aside: true,
+        display: passLimitsDisplay,
+      })
+    }
+    if (!passOnly && effectiveCreditLimits) {
+      windows.push(effectiveCreditLimits)
+    }
+  } else if (effectiveCreditLimits) {
+    windows.push(effectiveCreditLimits)
   }
 
   if (Array.isArray(actions) && actions.length > 0) {
