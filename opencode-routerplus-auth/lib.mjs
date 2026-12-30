@@ -1938,11 +1938,12 @@ function buildActions({ cardActions, hasSession }) {
   if (!cardActions) return undefined
   const actions = [
     { id: "open-pass", label: "Pass Console", labels: { zh: "Pass 控制台" } },
-    { id: "open-usage", label: "Usage & Logs", labels: { zh: "用量与日志" } },
-    { id: "open-keys", label: "API Keys", labels: { zh: "API 密钥" } },
+    { id: "open-usage", label: "Usage", labels: { zh: "用量" } },
   ]
   if (hasSession) {
-    actions.push({ id: "sync-key", label: "Sync Pass key", labels: { zh: "同步 Pass Key" } })
+    actions.push({ id: "sync-key", label: "Sync Key", labels: { zh: "同步 Key" } })
+  } else {
+    actions.push({ id: "open-keys", label: "API Keys", labels: { zh: "API 密钥" } })
   }
   return actions
 }

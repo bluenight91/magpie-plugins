@@ -23,9 +23,9 @@
 - **使用 Pass 的密钥要求**：在 RouterPlus 控制台创建的密钥不能开启 **Use credit only**，且不能绑定 routing policy；付费 server tools 和 batch 请求始终走预付余额。
 - **准确额度同步**：
   - 公开网关 `GET /v1/usage` 仅返回预付余额与最近 20 条请求，不含 Pass 累计已用金额与套餐上限。
-  - 绑定控制台会话（邮箱或浏览器 Cookie 登录）后，插件直接读取 `/api/me`、`/console/pass` 与 `/console/limits`，精确展示 `$已用 / $总额`、百分比、续费时间与自动续费状态、首日 24h 20% 可用上限标记（`marker`），以及独立于 Credit 限流的 `Limits (Pass)`（如 `60 RPM · 6M TPM · 5 concurrent`）；`pass_only: true` 仅展示 `Limits (Pass)`，`pass_only: false` 同时展示 `Limits (Pass)` 与 `Limits (Credit)`（来自 `/v1/limits`）。若当前密钥在控制台被设为 `Credit only`，卡片会提示并仅显示 `Limits (Credit)`。
+  - 绑定控制台会话（邮箱或浏览器 Cookie 登录）后，插件直接读取 `/api/me`、`/console/pass` 与 `/console/limits`，精确展示 `$已用 / $总额`、百分比、续费时间与自动续费状态、首日 24h 20% 可用上限标记（`marker`），以及独立于 Credit 限流的 `Limits (Pass)`（如 `60 RPM · 6M TPM · 5x`）；`pass_only: true` 仅展示 `Limits (Pass)`，`pass_only: false` 同时展示 `Limits (Pass)` 与 `Limits (Credit)`（来自 `/v1/limits`）。若当前密钥在控制台被设为 `Credit only`，卡片会提示并仅显示 `Limits (Credit)`。
   - 仍使用纯 API key 登录的账号完全兼容：插件已移除此前 `RouterPlus Pass (recent)` 的 `amount`/`unit` 字段，以纯文本展示最近 20 条请求活动，避免出现虚假的 `剩余 100%` 满格进度条；同时修复 `GET /v1/limits` 数组解析，并将其明确标注为 `Limits (Credit / Gateway)`（未购预付余额时为 `20 RPM` 试用限流，非 Pass 限流）。
-  - 预付余额窗口始终保持 `aside: true`，余额为 `$0` 时不会影响 Pass 账号路由。
+  - 预付余额窗口始终保持 `aside: true`，余额为 `$0` 时不会影响 Pass 账号路由；在 Pass 激活且使用可用密钥时，`$0` 预付余额窗口默认从卡片省略以保持单行双列紧凑（顶层 `balance` 字段仍保留给 CLI / JSON，余额 `> $0`、Pass 未激活或 `Credit only` 时照常显示）。
 
 ## 主要功能
 
@@ -40,7 +40,7 @@
 - **动态模型发现与协议分发**：并行拉取 `GET /v1/models` 与 `GET /api/models.json`（缓存 10 分钟），过滤 `rp-*` 别名及非对话模型，自动映射 `@ai-sdk/anthropic`、`@ai-sdk/openai`（Responses）和 `@ai-sdk/openai-compatible`。
 - **请求规范化与三层超时**：清理冲突输出上限参数、映射 `reasoning` 对象、`/v1/responses` 强制 `store: false`、剥离内部 `x-magpie-*` 头；首包 `60s`、SSE 空闲 `90s`、普通请求 `630s` / Pass 流式 `1,830s`，客户端 `AbortSignal` 立即透传。
 - **错误规范化、安全重试与零缓冲 SSE 保护**：仅在未提交输出的瞬时故障下重试 1 次；上游透传 `401` 重映射为 `502`（`X-Magpie-Sign-In: kept`）；Cloudflare HTML/纯文本 `502`/`504` 规范化为 JSON 错误；SSE 断流/超时输出原生终止错误帧且不追加 `[DONE]`。
-- **卡片快捷操作**：Pass 控制台（`/console/pass`）、用量与日志（`/console/usage`）、API 密钥（`/console/keys`）；绑定控制台会话时额外提供「同步 Pass Key」（`sync-key`）。
+- **卡片快捷操作**（收紧为单排 3 个按钮）：绑定控制台会话时显示 `Pass 控制台`（`/console/pass`）、`用量`（`/console/usage`）、`同步 Key`（`sync-key`）；纯 API key 模式下显示 `Pass 控制台`、`用量`、`API 密钥`（`/console/keys`）。`open-keys` 与 `open-billing` 仍保留在 `action` 中兼容 `magpie quota action` CLI 调用。
 
 ## 凭据安全边界
 

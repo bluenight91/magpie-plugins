@@ -290,6 +290,15 @@ function parseUsedAmounts(text) {
   return null
 }
 
+function inferPassPlanFromLimit(limitAmount) {
+  const n = Number(limitAmount)
+  if (Number.isFinite(n)) {
+    if (n >= 1500) return "Pass Max"
+    if (n >= 260) return "Pass Plus"
+  }
+  return "Pass"
+}
+
 /**
  * Parse GET /console/pass HTML using primary CSS selectors with text-semantic fallbacks.
  */
@@ -322,11 +331,11 @@ export function parsePassHtml(html, { now = new Date() } = {}) {
   const usedAmount = usedParsed?.usedAmount
   let limitAmount = usedParsed?.limitAmount
 
-  const tierMatch =
-    /<div\b[^>]*class="[^"]*\bps-tier\s+on\b[^"]*"[^>]*>([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>/i.exec(
-      src,
-    ) || /<div\b[^>]*class="[^"]*\bps-tier\s+on\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(src)
-  const tierHtml = tierMatch ? tierMatch[1] : ""
+  const tierBlock = extractDivBlocks(
+    src,
+    /<div\b[^>]*class=(["'])(?=[^"']*\bps-tier\b)(?=[^"']*\bon\b)[^"']*\1[^>]*>/i,
+  )[0]
+  const tierHtml = tierBlock ? tierBlock.html : ""
   const tierNameMatch =
     /<span\b[^>]*class="[^"]*\bps-tier-name\b[^"]*"[^>]*>[\s\S]*?<b>([\s\S]*?)<\/b>(?:[\s\S]*?<span>([\s\S]*?)<\/span>)?/i.exec(
       tierHtml,
@@ -334,12 +343,13 @@ export function parsePassHtml(html, { now = new Date() } = {}) {
   const tierPriceMatch = /<span\b[^>]*class="[^"]*\bps-tier-price\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(
     tierHtml,
   )
-  const plan = tierNameMatch ? stripTags(tierNameMatch[1]) : "Pass"
   const tierAllowanceText = tierNameMatch?.[2] ? stripTags(tierNameMatch[2]) : ""
   if (limitAmount === undefined && tierAllowanceText) {
     const m = /\$([\d,]+(?:\.\d+)?)/.exec(tierAllowanceText)
     if (m) limitAmount = parseMoney(m[1])
   }
+  const parsedTierName = tierNameMatch ? stripTags(tierNameMatch[1]) : ""
+  const plan = parsedTierName || inferPassPlanFromLimit(limitAmount)
   const priceText = tierPriceMatch ? stripTags(tierPriceMatch[1]) : ""
 
   let usedPercent
@@ -482,7 +492,7 @@ export function formatRateLimits({ rpm, tpm, concurrency } = {}) {
   if (Number.isFinite(Number(rpm)) && Number(rpm) > 0) parts.push(`${Math.round(Number(rpm))} RPM`)
   if (Number.isFinite(Number(tpm)) && Number(tpm) > 0) parts.push(`${formatRateTokens(tpm)} TPM`)
   if (Number.isFinite(Number(concurrency)) && Number(concurrency) > 0) {
-    parts.push(`${Math.round(Number(concurrency))} concurrent`)
+    parts.push(`${Math.round(Number(concurrency))}x`)
   }
   return parts.join(" · ")
 }
@@ -522,12 +532,7 @@ export function resolvePassLimits(pass, limitsPage) {
   const plan = String(pass.plan ?? "").toLowerCase()
   if (plan.includes("max")) return PASS_TIER_LIMITS["pass max"]
   if (plan.includes("plus")) return PASS_TIER_LIMITS["pass plus"]
-  const limitAmount = Number(pass.limitAmount)
-  if (Number.isFinite(limitAmount)) {
-    if (limitAmount >= 1500) return PASS_TIER_LIMITS["pass max"]
-    if (limitAmount >= 260) return PASS_TIER_LIMITS["pass plus"]
-  }
-  return PASS_TIER_LIMITS.pass
+  return PASS_TIER_LIMITS[inferPassPlanFromLimit(pass.limitAmount).toLowerCase()]
 }
 
 export async function fetchPassPage({
@@ -851,7 +856,8 @@ export function buildConsoleMagpieUsage({
     windows.push(keyLimitWindow)
   }
 
-  if (hasCredit) {
+  const showCreditWindow = hasCredit && (!pass?.active || isCreditOnlyKey || creditBalance > 0)
+  if (showCreditWindow) {
     windows.push({
       name: "Credit balance",
       balance: creditBalance,
