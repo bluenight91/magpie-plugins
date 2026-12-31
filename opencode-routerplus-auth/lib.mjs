@@ -182,6 +182,9 @@ const REASONING_MODEL_RE =
   /(?:^|\/)(?:deepseek-v4|claude-(?:opus|sonnet|haiku|fable)-5|claude-sonnet-4-5|gpt-6|gpt-5|glm-5|kimi-k3|qwen3|qwen4|minimax-m3|grok-4|gemini-3|mimo-v2|step-5|nemotron-3)/i
 
 const RESPONSES_MODEL_RE = /^gpt-(?:6(?:\.\d+)?|5\.6)-(?:astra|sol|luna|terra)$/i
+const ALL_CHAT_DIALECTS = [NPM_CHAT, NPM_ANTHROPIC, NPM_RESPONSES]
+const OPENAI_RESPONSES_MODEL_RE =
+  /^(?:gpt-(?:6(?:\.\d+)?|5\.6)-(?:astra|sol|luna|terra)|gpt-4(?:o(?:-mini)?|\.1(?:-mini|-nano)?))$/i
 
 const FELL_BACK_SYM = Symbol.for("magpie.fellBack")
 const FELL_BACK_WHY_SYM = Symbol.for("magpie.fellBackWhy")
@@ -273,6 +276,7 @@ export function resolveOptions(pluginOptions = {}, magpie, authMetadata) {
   const opts = pluginOptions && typeof pluginOptions === "object" ? pluginOptions : {}
   const passOnlyRaw = magpie?.option?.(PROVIDER, "pass_only")
   const disableAutoCacheRaw = magpie?.option?.(PROVIDER, "disable_auto_cache")
+  const passthroughResponsesRaw = magpie?.option?.(PROVIDER, "passthrough_responses")
   const baseCandidate = authMetadata?.baseURL || opts.baseURL || DEFAULT_API_BASE
   const consoleCandidate = authMetadata?.consoleURL || opts.consoleURL || DEFAULT_CONSOLE_BASE
 
@@ -312,6 +316,10 @@ export function resolveOptions(pluginOptions = {}, magpie, authMetadata) {
     disable_auto_cache: readBool(
       disableAutoCacheRaw !== undefined ? disableAutoCacheRaw : opts.disable_auto_cache,
       false,
+    ),
+    passthrough_responses: readBool(
+      passthroughResponsesRaw !== undefined ? passthroughResponsesRaw : opts.passthrough_responses,
+      true,
     ),
     baseURL,
     consoleURL,
@@ -474,6 +482,31 @@ function dialectForModel(id, catalogEntry) {
   return NPM_CHAT
 }
 
+function isNativeResponsesModel(id, catalogEntry) {
+  return (
+    OPENAI_RESPONSES_MODEL_RE.test(id) ||
+    Boolean(catalogEntry?.providers?.some((p) => p?.id === "openai"))
+  )
+}
+
+export function alsoDialectsForModel(
+  id,
+  primaryNpm,
+  catalogEntry,
+  { passthroughResponses = true } = {},
+) {
+  const allowResponses =
+    !/^tm\//i.test(id) &&
+    (primaryNpm === NPM_RESPONSES ||
+      isNativeResponsesModel(id, catalogEntry) ||
+      passthroughResponses)
+  return ALL_CHAT_DIALECTS.filter((npm) => {
+    if (npm === primaryNpm) return false
+    if (npm === NPM_RESPONSES && !allowResponses) return false
+    return true
+  })
+}
+
 function effortsForModel(id) {
   if (id === PASS_MODEL_ID) return PASS_EFFORTS
   if (/^gpt-6\.3-astra$/i.test(id)) return GPT_63_EFFORTS
@@ -514,7 +547,7 @@ function modelRank(id, originalIndex) {
   return rank !== undefined ? rank : PRIORITY_MODELS.length + originalIndex
 }
 
-export function buildConfigModels({ passOnly = false } = {}) {
+export function buildConfigModels({ passOnly = false, passthroughResponses = true } = {}) {
   const specs = passOnly
     ? STATIC_FALLBACK_SPECS.filter((s) => s.id === PASS_MODEL_ID)
     : STATIC_FALLBACK_SPECS
@@ -525,6 +558,8 @@ export function buildConfigModels({ passOnly = false } = {}) {
     out[spec.id] = {
       name: spec.name,
       npm: spec.npm,
+      provider: { npm: spec.npm },
+      also: alsoDialectsForModel(spec.id, spec.npm, null, { passthroughResponses }),
       limit: { context: spec.context, output: spec.output },
       reasoning: spec.reasoning,
       tool_call: true,
@@ -543,7 +578,7 @@ export function buildConfigModels({ passOnly = false } = {}) {
   return out
 }
 
-function buildFallbackModelsMap(apiBase, passOnly, maxOutputStore) {
+function buildFallbackModelsMap(apiBase, passOnly, maxOutputStore, passthroughResponses = true) {
   const specs = passOnly
     ? STATIC_FALLBACK_SPECS.filter((s) => s.id === PASS_MODEL_ID)
     : STATIC_FALLBACK_SPECS
@@ -560,6 +595,7 @@ function buildFallbackModelsMap(apiBase, passOnly, maxOutputStore) {
       providerID: PROVIDER,
       name: spec.name,
       api: { id: spec.id, url: apiBase, npm: spec.npm },
+      also: alsoDialectsForModel(spec.id, spec.npm, null, { passthroughResponses }),
       status: "active",
       headers: {},
       options: {},
@@ -586,7 +622,7 @@ function buildFallbackModelsMap(apiBase, passOnly, maxOutputStore) {
   return out
 }
 
-export function buildDynamicModels({ liveItems, catalogModels, apiBase, passOnly = false, maxOutputStore }) {
+export function buildDynamicModels({ liveItems, catalogModels, apiBase, passOnly = false, passthroughResponses = true, maxOutputStore }) {
   const catalogById = new Map()
   for (const entry of Array.isArray(catalogModels) ? catalogModels : []) {
     if (entry?.id) catalogById.set(entry.id, entry)
@@ -647,6 +683,7 @@ export function buildDynamicModels({ liveItems, catalogModels, apiBase, passOnly
       providerID: PROVIDER,
       name: meta?.display_name || fallback?.name || id,
       api: { id, url: apiBase, npm },
+      also: alsoDialectsForModel(id, npm, meta, { passthroughResponses }),
       status: "active",
       headers: {},
       options: {},
@@ -744,6 +781,7 @@ export async function loadAccountModels({
   apiBase,
   consoleBase,
   passOnly = false,
+  passthroughResponses = true,
   fetchImpl = fetch,
   fetchCatalog,
   timeoutMs = DEFAULT_META_TIMEOUT_MS,
@@ -751,7 +789,7 @@ export async function loadAccountModels({
 }) {
   const apiKey = apiKeyOf(auth)
   if (!apiKey) {
-    return buildFallbackModelsMap(apiBase, passOnly, maxOutputStore)
+    return buildFallbackModelsMap(apiBase, passOnly, maxOutputStore, passthroughResponses)
   }
 
   const modelsUrl = `${normalizeApiBase(apiBase)}/models`
@@ -769,7 +807,7 @@ export async function loadAccountModels({
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {
-    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore)
+    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore, passthroughResponses)
     const reason = err?.message || "network error"
     fallback[FELL_BACK_SYM] = true
     fallback[FELL_BACK_WHY_SYM] = `Could not load RouterPlus model list (${reason}); showing default models.`
@@ -793,7 +831,7 @@ export async function loadAccountModels({
 
   if (!liveRes.ok) {
     const { message } = await readErrorSummary(liveRes)
-    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore)
+    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore, passthroughResponses)
     fallback[FELL_BACK_SYM] = true
     fallback[FELL_BACK_WHY_SYM] = `Could not load RouterPlus model list (${message}); showing default models.`
     return fallback
@@ -803,7 +841,7 @@ export async function loadAccountModels({
   try {
     liveJson = await liveRes.json()
   } catch {
-    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore)
+    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore, passthroughResponses)
     fallback[FELL_BACK_SYM] = true
     fallback[FELL_BACK_WHY_SYM] = "Could not parse RouterPlus model list; showing default models."
     return fallback
@@ -816,11 +854,12 @@ export async function loadAccountModels({
     catalogModels,
     apiBase: normalizeApiBase(apiBase),
     passOnly,
+    passthroughResponses,
     maxOutputStore,
   })
 
   if (Object.keys(built).length === 0 && !passOnly) {
-    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore)
+    const fallback = buildFallbackModelsMap(apiBase, passOnly, maxOutputStore, passthroughResponses)
     fallback[FELL_BACK_SYM] = true
     fallback[FELL_BACK_WHY_SYM] = "RouterPlus returned no chat models for this key; showing default models."
     return fallback

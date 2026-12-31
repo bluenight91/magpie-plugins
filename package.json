@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugins",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Magpie / OpenCode provider plugin for RouterPlus (with RouterPlus Pass)",
   "type": "module",
   "main": "./index.mjs",

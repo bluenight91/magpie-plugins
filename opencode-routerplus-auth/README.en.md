@@ -32,7 +32,7 @@ Connect the RouterPlus gateway to Magpie as a model provider with first-class **
   5. `RouterPlus API key (Custom region / gateway URL)` (e.g. `https://api-in.routerplus.com/v1`)
 - **In-place account upgrade**: re-signing in on an existing API-key account preserves its `tm_vk_…` key and custom `baseURL`/`consoleURL` metadata without creating duplicate keys or duplicate rows (`auth.same`).
 - **Silent refresh & graceful fallback**: renews the 7-day `tm_s` cookie via `auth.refresh` (`refreshLead: 12h`) and `client.auth.lock`; falls back to `/v1/usage` with `signIn: "kept"` if the console session expires so inference keeps running.
-- **Dynamic model discovery, request hygiene, three-tier timeouts, safe retries, zero-buffering SSE guard**: merges `GET /v1/models` with `GET /api/models.json`, maps Anthropic/Responses/Chat dialects automatically, strips `x-magpie-*` headers, remaps upstream `401` to `502`, and emits native terminal error frames on interrupted streams.
+- **Dynamic model discovery, multi-protocol passthrough, request hygiene, three-tier timeouts, safe retries, zero-buffering SSE guard**: merges `GET /v1/models` with `GET /api/models.json`, maps primary Anthropic/Responses/Chat dialects automatically, declares alternate surfaces via Magpie's `model.also` so clients relay natively without unnecessary translation (`tm/*` Optimize endpoints exclude `/v1/responses`, and non-OpenAI Responses passthrough is controlled by `passthrough_responses`), strips `x-magpie-*` headers, remaps upstream `401` to `502`, and emits native terminal error frames on interrupted streams.
 - **Card actions** (compact single row of 3 buttons): `Pass Console` (`/console/pass`), `Usage` (`/console/usage`), and `Sync Key` (`sync-key`) for console sessions, or `API Keys` (`/console/keys`) for API-key-only accounts. `open-keys` and `open-billing` remain supported for `magpie quota action` CLI calls.
 
 ## Security boundary
@@ -69,6 +69,7 @@ magpie quota
 | --- | --- | --- |
 | `pass_only` | `false` | Expose and allow only `deepseek/deepseek-v4.1-flash-1214` (with Pass peak list pricing) |
 | `disable_auto_cache` | `false` | Send `x-tm-auto-cache: off` |
+| `passthrough_responses` | `true` | Relay `/v1/responses` directly to RouterPlus for non-OpenAI models via `model.also` (RouterPlus Preview); turn off to translate in Magpie instead |
 | `baseURL` | `https://api.routerplus.com/v1` | Custom gateway base URL |
 | `consoleURL` | `https://app.routerplus.com` | Custom console base URL |
 | `keyName` | `RouterPlus Pass` | Virtual key name reused/created on fresh console sign-in |

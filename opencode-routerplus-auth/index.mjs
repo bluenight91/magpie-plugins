@@ -312,7 +312,10 @@ export const RouterPlusPlugin = async (input = {}, options) => {
         npm: "@ai-sdk/openai-compatible",
         api: initialOpts.baseURL,
         keysUrl: KEYS_URL,
-        models: buildConfigModels({ passOnly: initialOpts.pass_only }),
+        models: buildConfigModels({
+          passOnly: initialOpts.pass_only,
+          passthroughResponses: initialOpts.passthrough_responses,
+        }),
       }
     },
 
@@ -360,6 +363,21 @@ export const RouterPlusPlugin = async (input = {}, options) => {
             "zh-TW": "發送 x-tm-auto-cache: off，關閉 RouterPlus 在 Claude 路由上自動新增的提示詞快取。",
           },
           default: false,
+        },
+        {
+          key: "passthrough_responses",
+          label: "Passthrough Responses API",
+          description:
+            "Relay /v1/responses directly to RouterPlus for non-OpenAI models (RouterPlus Preview) instead of translating to Chat/Messages in Magpie.",
+          labels: {
+            zh: "非 OpenAI 模型透传 Responses API",
+            "zh-TW": "非 OpenAI 模型透傳 Responses API",
+          },
+          descriptions: {
+            zh: "将非 OpenAI 模型（如 DeepSeek、Claude）的 /v1/responses 请求原样透传给 RouterPlus（Preview），关闭后改由 Magpie 本地转译为 Chat/Messages。",
+            "zh-TW": "將非 OpenAI 模型（如 DeepSeek、Claude）的 /v1/responses 請求原樣透傳給 RouterPlus（Preview），關閉後改由 Magpie 本機轉譯為 Chat/Messages。",
+          },
+          default: true,
         },
       ],
       methods: [
@@ -732,6 +750,7 @@ export const RouterPlusPlugin = async (input = {}, options) => {
           apiBase: opts.baseURL,
           consoleBase: opts.consoleURL,
           passOnly: opts.pass_only,
+          passthroughResponses: opts.passthrough_responses,
           fetchCatalog,
           fetchImpl: httpFetch,
           timeoutMs: opts.metaTimeoutMs,

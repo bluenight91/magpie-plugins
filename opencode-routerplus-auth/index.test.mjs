@@ -32,6 +32,7 @@ import {
   PASS_MODEL_ID,
   PASS_PEAK_COST,
   PROVIDER,
+  alsoDialectsForModel,
   buildConfigModels,
   buildDynamicModels,
   createModelMaxOutputStore,
@@ -91,8 +92,13 @@ describe("module exports", () => {
     const rp = await routerPlusMod.RouterPlusPlugin({})
     expect(rp.auth.provider).toBe(PROVIDER)
     expect(rp.auth.methods.length).toBe(5)
-    expect(rp.auth.options.map((o) => o.key)).toEqual(["pass_only", "disable_auto_cache"])
+    expect(rp.auth.options.map((o) => o.key)).toEqual([
+      "pass_only",
+      "disable_auto_cache",
+      "passthrough_responses",
+    ])
     expect(rp.auth.options[0].label).toBe("RouterPlus Pass only")
+    expect(rp.auth.options[2].default).toBe(true)
     expect(typeof rp.auth.refresh).toBe("function")
     expect(typeof rp.auth.same).toBe("function")
 
@@ -121,6 +127,20 @@ describe("URL & config helpers", () => {
     const modelIds = Object.keys(cfg.provider[PROVIDER].models)
     expect(modelIds[0]).toBe(PASS_MODEL_ID)
     expect(cfg.provider[PROVIDER].models[PASS_MODEL_ID].tag).toBe("Pass")
+    expect(cfg.provider[PROVIDER].models[PASS_MODEL_ID].provider).toEqual({
+      npm: "@ai-sdk/openai-compatible",
+    })
+    expect(cfg.provider[PROVIDER].models[PASS_MODEL_ID].also).toEqual([
+      "@ai-sdk/anthropic",
+      "@ai-sdk/openai",
+    ])
+    expect(cfg.provider[PROVIDER].models["claude-sonnet-5-6"].provider).toEqual({
+      npm: "@ai-sdk/anthropic",
+    })
+    expect(cfg.provider[PROVIDER].models["claude-sonnet-5-6"].also).toEqual([
+      "@ai-sdk/openai-compatible",
+      "@ai-sdk/openai",
+    ])
 
     const presetCfg = { provider: { [PROVIDER]: { name: "Custom Name" } } }
     await plugin.config(presetCfg)
@@ -203,13 +223,114 @@ describe("model discovery", () => {
     expect(ids).not.toContain("rp-sonnet-5-6")
     expect(ids).not.toContain("gpt-image-2")
     expect(models[PASS_MODEL_ID].api.npm).toBe("@ai-sdk/openai-compatible")
+    expect(models[PASS_MODEL_ID].also).toEqual(["@ai-sdk/anthropic", "@ai-sdk/openai"])
     expect(models[PASS_MODEL_ID].tag).toBe("Pass")
     expect(models[PASS_MODEL_ID].limit).toEqual({ context: 1040000, output: 163840 })
     expect(store.get(PASS_MODEL_ID)).toBe(943718)
     expect(models["claude-sonnet-5-6"].api.npm).toBe("@ai-sdk/anthropic")
+    expect(models["claude-sonnet-5-6"].also).toEqual([
+      "@ai-sdk/openai-compatible",
+      "@ai-sdk/openai",
+    ])
     expect(models["claude-sonnet-5-6"].capabilities.input.pdf).toBe(true)
     expect(models["claude-sonnet-5-6"].capabilities.input.image).toBe(true)
     expect(models["gpt-6.2-sol"].api.npm).toBe("@ai-sdk/openai")
+    expect(models["gpt-6.2-sol"].also).toEqual([
+      "@ai-sdk/openai-compatible",
+      "@ai-sdk/anthropic",
+    ])
+  })
+
+  test("declares multi-protocol also dialects and respects passthrough_responses toggle", async () => {
+    expect(
+      alsoDialectsForModel("tm/eval-v1", "@ai-sdk/openai-compatible", null, {
+        passthroughResponses: true,
+      }),
+    ).toEqual(["@ai-sdk/anthropic"])
+
+    const cfgOff = buildConfigModels({ passthroughResponses: false })
+    expect(cfgOff[PASS_MODEL_ID].also).toEqual(["@ai-sdk/anthropic"])
+    expect(cfgOff["claude-sonnet-5-6"].also).toEqual(["@ai-sdk/openai-compatible"])
+    expect(cfgOff["gpt-6.2-sol"].npm).toBe("@ai-sdk/openai")
+    expect(cfgOff["gpt-6.2-sol"].also).toEqual([
+      "@ai-sdk/openai-compatible",
+      "@ai-sdk/anthropic",
+    ])
+
+    const dynamicOff = buildDynamicModels({
+      liveItems: [
+        ...sampleLive,
+        { id: "tm/eval-v1", architecture: { input_modalities: ["text"], output_modalities: ["text"] } },
+        { id: "gpt-4o-mini", architecture: { input_modalities: ["text"], output_modalities: ["text"] } },
+      ],
+      catalogModels: [
+        ...sampleCatalog,
+        { id: "gpt-4o-mini", output_modalities: ["text"], providers: [{ id: "openai", dialect: "openai" }] },
+      ],
+      apiBase: "https://api.routerplus.com/v1",
+      passthroughResponses: false,
+    })
+    expect(dynamicOff[PASS_MODEL_ID].also).toEqual(["@ai-sdk/anthropic"])
+    expect(dynamicOff["claude-sonnet-5-6"].also).toEqual(["@ai-sdk/openai-compatible"])
+    expect(dynamicOff["tm/eval-v1"].also).toEqual(["@ai-sdk/anthropic"])
+    expect(dynamicOff["gpt-6.2-sol"].api.npm).toBe("@ai-sdk/openai")
+    expect(dynamicOff["gpt-6.2-sol"].also).toEqual([
+      "@ai-sdk/openai-compatible",
+      "@ai-sdk/anthropic",
+    ])
+    expect(dynamicOff["gpt-4o-mini"].also).toEqual([
+      "@ai-sdk/anthropic",
+      "@ai-sdk/openai",
+    ])
+
+    const dynamicOn = buildDynamicModels({
+      liveItems: [
+        { id: "tm/eval-v1", architecture: { input_modalities: ["text"], output_modalities: ["text"] } },
+      ],
+      catalogModels: [],
+      apiBase: "https://api.routerplus.com/v1",
+      passthroughResponses: true,
+    })
+    expect(dynamicOn["tm/eval-v1"].also).toEqual(["@ai-sdk/anthropic"])
+
+    const mockFetchImpl = async (url) => {
+      if (String(url).endsWith("/v1/models")) {
+        return new Response(JSON.stringify({ data: sampleLive }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response(JSON.stringify({ models: sampleCatalog }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }
+
+    const pluginDefault = await routerPlusMod.RouterPlusPlugin({}, { fetch: mockFetchImpl })
+    const defaultLive = await pluginDefault.provider.models(
+      {},
+      { auth: { type: "api", key: "tm_vk_ok" } },
+    )
+    expect(defaultLive[PASS_MODEL_ID].also).toEqual(["@ai-sdk/anthropic", "@ai-sdk/openai"])
+
+    const pluginOff = await routerPlusMod.RouterPlusPlugin(
+      {
+        magpie: {
+          option: (_p, k) => (k === "passthrough_responses" ? false : undefined),
+        },
+      },
+      { fetch: mockFetchImpl },
+    )
+    const offFallback = await pluginOff.provider.models({}, { auth: null })
+    expect(offFallback[PASS_MODEL_ID].also).toEqual(["@ai-sdk/anthropic"])
+    expect(offFallback["claude-sonnet-5-6"].also).toEqual(["@ai-sdk/openai-compatible"])
+
+    const offLive = await pluginOff.provider.models(
+      {},
+      { auth: { type: "api", key: "tm_vk_ok" } },
+    )
+    expect(offLive[PASS_MODEL_ID].also).toEqual(["@ai-sdk/anthropic"])
+    expect(offLive["claude-sonnet-5-6"].also).toEqual(["@ai-sdk/openai-compatible"])
   })
 
   test("pass_only restricts dynamic and static models strictly to Pass model and uses peak list pricing", () => {

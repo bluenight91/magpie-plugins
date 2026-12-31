@@ -37,7 +37,7 @@
   5. `RouterPlus API key (Custom region / gateway URL)`：适合独立区域网关（例如 `https://api-in.routerplus.com/v1`）。
 - **已有账号原地升级**：通过 Magpie **重新登录**（或 `magpie plugin login routerplus --account "<账号名>"`）绑定控制台会话时，会保留原账号的 `tm_vk_…` 密钥与自定义 `baseURL`/`consoleURL` 元数据，并通过 `auth.same` 原地替换记录，不产生重复密钥或重复账号。
 - **静默续期与安全降级**：利用 Magpie `auth.refresh`（`refreshLead: 12h`）与 `client.auth.lock` 静默刷新 7 天 `tm_s` Cookie；会话过期且无法续期时自动降级到 `/v1/usage` 并返回 `signIn: "kept"`，不中断推理。
-- **动态模型发现与协议分发**：并行拉取 `GET /v1/models` 与 `GET /api/models.json`（缓存 10 分钟），过滤 `rp-*` 别名及非对话模型，自动映射 `@ai-sdk/anthropic`、`@ai-sdk/openai`（Responses）和 `@ai-sdk/openai-compatible`。
+- **动态模型发现与多协议透传**：并行拉取 `GET /v1/models` 与 `GET /api/models.json`（缓存 10 分钟），过滤 `rp-*` 别名及非对话模型，按原生 dialect 映射主协议（`@ai-sdk/anthropic`、`@ai-sdk/openai`、`@ai-sdk/openai-compatible`），并通过 Magpie `model.also` 声明其余可用协议（`tm/*` Optimize 端点除外，非 OpenAI 模型的 `/v1/responses` 由 `passthrough_responses` 开关控制）。
 - **请求规范化与三层超时**：清理冲突输出上限参数、映射 `reasoning` 对象、`/v1/responses` 强制 `store: false`、剥离内部 `x-magpie-*` 头；首包 `60s`、SSE 空闲 `90s`、普通请求 `630s` / Pass 流式 `1,830s`，客户端 `AbortSignal` 立即透传。
 - **错误规范化、安全重试与零缓冲 SSE 保护**：仅在未提交输出的瞬时故障下重试 1 次；上游透传 `401` 重映射为 `502`（`X-Magpie-Sign-In: kept`）；Cloudflare HTML/纯文本 `502`/`504` 规范化为 JSON 错误；SSE 断流/超时输出原生终止错误帧且不追加 `[DONE]`。
 - **卡片快捷操作**（收紧为单排 3 个按钮）：绑定控制台会话时显示 `Pass 控制台`（`/console/pass`）、`用量`（`/console/usage`）、`同步 Key`（`sync-key`）；纯 API key 模式下显示 `Pass 控制台`、`用量`、`API 密钥`（`/console/keys`）。`open-keys` 与 `open-billing` 仍保留在 `action` 中兼容 `magpie quota action` CLI 调用。
@@ -76,6 +76,7 @@ magpie quota
 | --- | --- | --- |
 | `pass_only` | `false` | 仅暴露并允许调用 `deepseek/deepseek-v4.1-flash-1214`（并启用 Pass 峰值牌价） |
 | `disable_auto_cache` | `false` | 发送 `x-tm-auto-cache: off` |
+| `passthrough_responses` | `true` | 非 OpenAI 模型通过 `model.also` 透传 `/v1/responses` 至 RouterPlus（Preview）；关闭后改由 Magpie 本地转译为 Chat/Messages |
 | `baseURL` | `https://api.routerplus.com/v1` | 自定义网关地址 |
 | `consoleURL` | `https://app.routerplus.com` | 自定义控制台地址 |
 | `keyName` | `RouterPlus Pass` | 控制台首次登录自动查找或创建密钥的名称 |
