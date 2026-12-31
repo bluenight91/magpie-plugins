@@ -1,6 +1,6 @@
 {
   "name": "opencode-routerplus-auth",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "OpenCode / Magpie provider plugin for RouterPlus with RouterPlus Pass support",
   "type": "module",
   "main": "./index.mjs",

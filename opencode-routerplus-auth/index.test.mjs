@@ -590,6 +590,7 @@ describe("OAuth PKCE flow", () => {
       expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256")
       const challenge = authUrl.searchParams.get("code_challenge")
       const callbackUrl = new URL(authUrl.searchParams.get("callback_url"))
+      expect(callbackUrl.hostname).toBe("127.0.0.1")
 
       // Start waiting on callback
       const resultPromise = flow.callback()
@@ -598,13 +599,13 @@ describe("OAuth PKCE flow", () => {
       const badState = new URL(callbackUrl.href)
       badState.searchParams.set("state", "wrong")
       badState.searchParams.set("code", "bad_code")
-      const badRes = await fetch(badState.href)
+      const badRes = await fetch("http://127.0.0.1:" + badState.port + badState.pathname + badState.search)
       expect(badRes.status).toBe(400)
 
       // Valid state resolves code & triggers exchange
       const good = new URL(callbackUrl.href)
       good.searchParams.set("code", "good_code_123")
-      const goodRes = await fetch(good.href)
+      const goodRes = await fetch("http://127.0.0.1:" + good.port + good.pathname + good.search)
       expect(goodRes.status).toBe(200)
 
       const result = await resultPromise
